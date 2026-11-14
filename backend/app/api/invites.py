@@ -53,11 +53,12 @@ async def create_invite(body: TimeControlIn, user: UserDep, db: DbDep) -> dict:
         code=code,
         creator_id=user.id,
         time_control=body.time_control,
+        mode=body.mode,
         created_at=now,
         expires_at=now + _INVITE_TTL,
     )
     db.add(invite)
-    return {"code": code, "expires_at": invite.expires_at}
+    return {"code": code, "expires_at": invite.expires_at, "mode": invite.mode}
 
 
 @router.post("/invites/{code}/send")
@@ -108,15 +109,16 @@ async def send_invite(
     # 7. Умеренный rate limit и уведомление применяются только при реальной новой отправке
     if res.rowcount and res.rowcount > 0:
         await hit(f"rl:invite:send:{user.id}", 20, 60)
+        mode_label = "Обычные шахматы" if invite.mode == "classic" else "С депом"
         await notify(
             db,
             user_id=recipient.id,
             kind="match_invite",
             title="Приглашение в игру",
-            body=f"{user.login} приглашает вас сыграть партию ({invite.time_control})",
+            body=f"{user.login} приглашает вас сыграть партию ({invite.time_control}, {mode_label})",
             href=f"/invite.html?code={invite.code}",
             now=now,
-            data={"actor_id": user.id, "invite_code": invite.code},
+            data={"actor_id": user.id, "invite_code": invite.code, "mode": invite.mode},
         )
 
     return {"status": "sent"}

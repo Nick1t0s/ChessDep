@@ -20,11 +20,27 @@ def _user_key(user_id: int) -> str:
     return f"mm:user:{user_id}"
 
 
-def _queue_key(tc: str) -> str:
+def _queue_key(tc: str, mode: str = "dep") -> str:
+    if mode == "classic":
+        return f"mm:queue:classic:{tc}"
     return f"mm:queue:{tc}"
 
 
-async def enqueue(db: AsyncSession, user, tc: str) -> None:
+def _parse_user_queue_val(val: str) -> tuple[str, str]:
+    if val.startswith("classic:"):
+        return val[len("classic:") :], "classic"
+    return val, "dep"
+
+
+def _make_user_queue_val(tc: str, mode: str) -> str:
+    if mode == "classic":
+        return f"classic:{tc}"
+    return tc
+
+
+async def enqueue(db: AsyncSession, user, tc: str, mode: str = "dep") -> None:
+    if mode not in ("dep", "classic"):
+        raise AppError(400, "INVALID_MODE", "Недопустимый режим игры")
     time_controls = await get_setting(db, "time_controls")
     if tc not in time_controls:
         raise _INVALID_TIME_CONTROL
@@ -32,28 +48,34 @@ async def enqueue(db: AsyncSession, user, tc: str) -> None:
     active = await db.get(ActivePlayer, user.id)
     if active is not None:
         raise AppError(409, "ALREADY_IN_GAME", "У вас уже есть активная партия")
-    queued_tc = await redis_client.get(_user_key(user.id))
-    if queued_tc is not None:
-        # Уже в очереди: продлить heartbeat, не дублировать в списке.
+    queued_val = await redis_client.get(_user_key(user.id))
+    if queued_val is not None:
+        queued_tc, queued_mode = _parse_user_queue_val(queued_val)
+        if queued_tc != tc or queued_mode != mode:
+            raise AppError(409, "QUEUE_CONFLICT", "Вы уже находитесь в другой очереди")
+        # Уже в очереди с теми же параметрами: продлить heartbeat, не дублировать в списке.
         await redis_client.expire(_user_key(user.id), _QUEUE_TTL_S)
-        await _ensure_in_list(user.id, queued_tc)
+        await _ensure_in_list(user.id, tc, mode)
         return
-    await redis_client.set(_user_key(user.id), tc, ex=_QUEUE_TTL_S)
-    await redis_client.rpush(_queue_key(tc), str(user.id))
+    queue_val = _make_user_queue_val(tc, mode)
+    await redis_client.set(_user_key(user.id), queue_val, ex=_QUEUE_TTL_S)
+    await redis_client.rpush(_queue_key(tc, mode), str(user.id))
 
 
-async def _ensure_in_list(user_id: int, tc: str) -> None:
+async def _ensure_in_list(user_id: int, tc: str, mode: str = "dep") -> None:
     # Ключ mm:user жив, а в LIST игрока нет (worker упал посреди пары) —
     # возвращаем в очередь, иначе статус «queued» висел бы вечно.
-    if await redis_client.lpos(_queue_key(tc), str(user_id)) is None:
-        await redis_client.rpush(_queue_key(tc), str(user_id))
+    q_key = _queue_key(tc, mode)
+    if await redis_client.lpos(q_key, str(user_id)) is None:
+        await redis_client.rpush(q_key, str(user_id))
 
 
 async def dequeue(user) -> None:
-    tc = await redis_client.get(_user_key(user.id))
-    if tc is None:
+    val = await redis_client.get(_user_key(user.id))
+    if val is None:
         return
-    await redis_client.lrem(_queue_key(tc), 0, str(user.id))
+    tc, mode = _parse_user_queue_val(val)
+    await redis_client.lrem(_queue_key(tc, mode), 0, str(user.id))
     await redis_client.delete(_user_key(user.id))
 
 
@@ -61,22 +83,31 @@ async def status(db: AsyncSession, user) -> dict:
     active = await db.get(ActivePlayer, user.id)
     if active is not None:
         game = await db.get(Game, active.game_id)
-        return {"status": "matched", "time_control": game.time_control, "game_id": str(game.id)}
-    tc = await redis_client.get(_user_key(user.id))
-    if tc is not None:
+        return {
+            "status": "matched",
+            "time_control": game.time_control,
+            "game_id": str(game.id),
+            "mode": game.mode,
+        }
+    val = await redis_client.get(_user_key(user.id))
+    if val is not None:
+        tc, mode = _parse_user_queue_val(val)
         await redis_client.expire(_user_key(user.id), _QUEUE_TTL_S)
-        await _ensure_in_list(user.id, tc)
-        return {"status": "queued", "time_control": tc, "game_id": None}
-    return {"status": "idle", "time_control": None, "game_id": None}
+        await _ensure_in_list(user.id, tc, mode)
+        return {"status": "queued", "time_control": tc, "game_id": None, "mode": mode}
+    return {"status": "idle", "time_control": None, "game_id": None, "mode": None}
 
 
-async def _pop_live(queue_key: str, tc: str) -> str | None:
+async def _pop_live(queue_key: str, tc: str, mode: str = "dep") -> str | None:
     while True:
         user_id = await redis_client.lpop(queue_key)
         if user_id is None:
             return None
-        if await redis_client.get(_user_key(int(user_id))) == tc:
-            return user_id
+        val = await redis_client.get(_user_key(int(user_id)))
+        if val is not None:
+            user_tc, user_mode = _parse_user_queue_val(val)
+            if user_tc == tc and user_mode == mode:
+                return user_id
         # Игрок сбежал или его heartbeat истёк — пропускаем.
 
 
@@ -90,11 +121,13 @@ async def _in_game_ids(user_ids: list[int]) -> set[int]:
     return set(rows)
 
 
-async def _match_pair(a: str, b: str, tc: str, now: datetime, queue_key: str) -> None:
+async def _match_pair(
+    a: str, b: str, tc: str, now: datetime, queue_key: str, mode: str = "dep"
+) -> None:
     try:
         async with SessionLocal() as db:
             async with db.begin():
-                await create_game(db, int(a), int(b), tc, now)
+                await create_game(db, int(a), int(b), tc, now, mode=mode)
             await run_after_commit(db)
     except Exception as exc:
         if isinstance(exc, AppError) and exc.code == "LOADOUT_INCOMPLETE":
@@ -131,14 +164,15 @@ async def _match_pair(a: str, b: str, tc: str, now: datetime, queue_key: str) ->
 async def tick(now: datetime) -> None:
     async with SessionLocal() as db:
         time_controls = list(await get_setting(db, "time_controls"))
-    for tc in time_controls:
-        queue_key = _queue_key(tc)
-        while await redis_client.llen(queue_key) >= 2:
-            a = await _pop_live(queue_key, tc)
-            if a is None:
-                break
-            b = await _pop_live(queue_key, tc)
-            if b is None:
-                await redis_client.lpush(queue_key, a)
-                break
-            await _match_pair(a, b, tc, now, queue_key)
+    for mode in ("dep", "classic"):
+        for tc in time_controls:
+            queue_key = _queue_key(tc, mode)
+            while await redis_client.llen(queue_key) >= 2:
+                a = await _pop_live(queue_key, tc, mode)
+                if a is None:
+                    break
+                b = await _pop_live(queue_key, tc, mode)
+                if b is None:
+                    await redis_client.lpush(queue_key, a)
+                    break
+                await _match_pair(a, b, tc, now, queue_key, mode=mode)

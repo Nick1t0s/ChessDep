@@ -71,7 +71,9 @@ async def accept_invite_domain(
     if delivery is not None and delivery.status == "declined":
         raise AppError(400, "INVITE_DECLINED", "Приглашение было отклонено")
 
-    game = await create_game(db, invite.creator_id, user.id, invite.time_control, now)
+    game = await create_game(
+        db, invite.creator_id, user.id, invite.time_control, now, mode=invite.mode
+    )
     invite.game_id = game.id
 
     if delivery is not None:
@@ -207,6 +209,7 @@ async def create_rematch_domain(
         target_user_id=opponent_id,
         source_game_id=game.id,
         time_control=game.time_control,
+        mode=game.mode,
         created_at=now,
         expires_at=now + _INVITE_TTL,
     )
@@ -222,18 +225,20 @@ async def create_rematch_domain(
     await db.execute(stmt)
 
     # 9. Notify match_invite
+    mode_label = "Обычные шахматы" if game.mode == "classic" else "С депом"
     await notify(
         db,
         user_id=opponent_id,
         kind="match_invite",
         title="Предложение реванша",
-        body=f"{user.login} предлагает реванш ({invite.time_control})",
+        body=f"{user.login} предлагает реванш ({invite.time_control}, {mode_label})",
         href=f"/invite.html?code={invite.code}",
         now=now,
         data={
             "actor_id": user.id,
             "invite_code": invite.code,
             "source_game_id": str(game.id),
+            "mode": game.mode,
         },
     )
 
