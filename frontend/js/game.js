@@ -87,6 +87,7 @@ async function main() {
   depHint.hidden = true;
 
   const spectatorBadge = h('div', { class: 'spectator-badge', hidden: true }, 'Вы смотрите партию');
+  const gameModeBadge = h('div', { class: 'game-mode-badge', id: 'game-mode-badge' }, 'С депом');
 
   const viewBannerText = h('span', { class: 'view-banner-text' });
   const viewBannerBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, 'К текущей позиции');
@@ -147,7 +148,7 @@ async function main() {
 
   const gameMain = h('main', { class: 'game-main' },
     h('div', { class: 'match-grid' },
-      h('div', { class: 'board-side' }, spectatorBadge, viewBanner, oppPanel, checkBanner, depHint, boardBox, youPanel),
+      h('div', { class: 'board-side' }, spectatorBadge, viewBanner, gameModeBadge, oppPanel, checkBanner, depHint, boardBox, youPanel),
       sideCol,
     ),
   );
@@ -155,6 +156,10 @@ async function main() {
 
   const moves = createMoveList(movesBox, { onSelect: viewEvent });
   const chat = createChat(chatBox, { gameId: id, canWrite: true });
+
+  function isClassicGame() {
+    return (state?.mode ?? 'dep') === 'classic';
+  }
 
   function playerPanel() {
     return h('div', { class: 'player-panel' },
@@ -200,8 +205,13 @@ async function main() {
     // Игрок, чей сейчас ход, всегда смотрит актуальную позицию.
     if (viewing !== null && versionGrew && !spectator && state.turn === state.you) exitView();
 
+    const isClassic = isClassicGame();
+    gameModeBadge.textContent = isClassic ? 'Обычные шахматы' : 'С депом';
+    gameModeBadge.setAttribute('data-mode', isClassic ? 'classic' : 'dep');
+    gameMain.classList.toggle('game-classic', isClassic);
+
     boardApi.setOrientation(state.you === 'black' ? 'black' : 'white');
-    if (mode !== 'idle' && (spectator || state.status !== 'active' || state.turn !== state.you)) {
+    if (mode !== 'idle' && (isClassic || spectator || state.status !== 'active' || state.turn !== state.you)) {
       mode = 'idle';
       depOptions = null;
       depPiece = null;
@@ -216,8 +226,8 @@ async function main() {
     updateCheckBanner();
     spectatorBadge.hidden = !spectator;
     actionsCard.hidden = spectator;
-    depHint.hidden = spectator || mode !== 'dep_piece';
-    depPanel.hidden = spectator || mode === 'idle';
+    depHint.hidden = isClassic || spectator || mode !== 'dep_piece';
+    depPanel.hidden = isClassic || spectator || mode === 'idle';
     drawBanner.hidden = spectator
       || !(state.draw_offer_by !== null && state.draw_offer_by !== state.you && state.status === 'active');
     btnAbort.hidden = spectator || !(state.status === 'active' && state.ply < 2);
@@ -495,6 +505,7 @@ async function main() {
 
   function renderPanels() {
     if (state === null) return;
+    const isClassic = isClassicGame();
     for (const color of ['white', 'black']) {
       const panel = panelFor(color);
       if (panel === null) continue;
@@ -504,8 +515,15 @@ async function main() {
       king.replaceChildren(pieceNode(loadout, 'K', color, 'p-king-img'));
       panel.querySelector('.p-login').textContent = info?.login ?? '—';
       panel.querySelector('.p-elo').textContent = 'Elo ' + (info?.elo ?? '—');
-      const used = color === 'white' ? state.deps.white_used : state.deps.black_used;
-      panel.querySelector('.p-deps').textContent = 'депов ' + used + '/' + state.deps.limit;
+      const depsEl = panel.querySelector('.p-deps');
+      if (isClassic) {
+        depsEl.hidden = true;
+        depsEl.textContent = '';
+      } else {
+        depsEl.hidden = false;
+        const used = color === 'white' ? state.deps.white_used : state.deps.black_used;
+        depsEl.textContent = 'депов ' + used + '/' + state.deps.limit;
+      }
     }
   }
 
@@ -537,6 +555,7 @@ async function main() {
 
   function depBlockedReason() {
     if (state === null) return 'GAME_NOT_ACTIVE';
+    if ((state.mode ?? 'dep') === 'classic') return 'DEP_DISABLED';
     if (state.status !== 'active') return 'GAME_NOT_ACTIVE';
     if (state.turn !== state.you) return 'NOT_YOUR_TURN';
     if (state.deps.used_this_turn) return 'DEP_ALREADY_USED_THIS_TURN';
@@ -546,6 +565,7 @@ async function main() {
 
   function depClickable() {
     if (viewing !== null || isSpectator()) return false;
+    if ((state?.mode ?? 'dep') === 'classic') return false;
     if (state === null || mode !== 'idle' || busy || fxRunning || forbidden) return false;
     return depBlockedReason() === null;
   }
@@ -555,14 +575,21 @@ async function main() {
   }
 
   function updateButtons() {
-    const reason = depBlockedReason();
-    const depOk = depClickable();
-    btnDep.disabled = !depOk;
-    if (reason !== null) btnDep.title = DEP_REASON_RU[reason] ?? reason;
-    else btnDep.removeAttribute('title');
-    depCountEl.textContent = state === null
-      ? ''
-      : ' · осталось ' + (state.deps.limit - myDepsUsed());
+    const isClassic = isClassicGame();
+    if (isClassic) {
+      btnDep.hidden = true;
+      btnDep.disabled = true;
+    } else {
+      btnDep.hidden = false;
+      const reason = depBlockedReason();
+      const depOk = depClickable();
+      btnDep.disabled = !depOk;
+      if (reason !== null) btnDep.title = DEP_REASON_RU[reason] ?? reason;
+      else btnDep.removeAttribute('title');
+      depCountEl.textContent = state === null
+        ? ''
+        : ' · осталось ' + (state.deps.limit - myDepsUsed());
+    }
     const available = state !== null && state.status === 'active';
     btnDraw.disabled = !available || busy || fxRunning || forbidden
       || (state !== null && state.draw_offer_by === state.you);
@@ -574,9 +601,16 @@ async function main() {
   }
 
   function onDepClick() {
+    if ((state?.mode ?? 'dep') === 'classic') {
+      toast('Деп недоступен в этом режиме', 'error');
+      return;
+    }
     if (!depClickable()) {
       const reason = depBlockedReason();
-      if (reason !== null && reason !== 'NOT_YOUR_TURN') toast(DEP_REASON_RU[reason] ?? reason, 'error');
+      if (reason !== null && reason !== 'NOT_YOUR_TURN') {
+        const msg = DEP_REASON_RU[reason] ?? (reason === 'DEP_DISABLED' ? 'Деп недоступен в этом режиме' : reason);
+        toast(msg, 'error');
+      }
       return;
     }
     busy = true;
@@ -739,7 +773,7 @@ async function main() {
   }
 
   function sendDep(pieceObj, targetObj) {
-    if (mode !== 'dep_target' || viewing !== null || isSpectator()) return;
+    if (isClassicGame() || mode !== 'dep_target' || viewing !== null || isSpectator()) return;
     const p = pieceObj ?? depPiece;
     const t = targetObj ?? depTarget;
     if (!p || !t || !t.allowed) return;
@@ -825,6 +859,10 @@ async function main() {
   function onSquareClick(name) {
     if (viewing !== null) return;
     if (isSpectator()) return;
+    if (isClassicGame() && (mode === 'dep_piece' || mode === 'dep_target')) {
+      cancelDep();
+      return;
+    }
     if (mode === 'dep_piece') {
       if (depOptions !== null && depOptions.pieces.some((p) => p.square === name)) {
         chooseDepPiece(name);

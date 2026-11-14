@@ -9,6 +9,30 @@ const me = await initLayout({ auth: 'required', active: 'play' });
 
 const main = h('main', { class: 'wrap-wide lobby' });
 
+// Режим игры
+const MODE_NAMES = {
+  dep: 'С депом',
+  classic: 'Обычные шахматы',
+};
+
+function modeName(m) {
+  return MODE_NAMES[m] ?? 'С депом';
+}
+
+const modeSelect = h('select', { id: 'game-mode', class: 'game-mode-select', 'aria-label': 'Режим игры' },
+  h('option', { value: 'dep' }, 'С депом'),
+  h('option', { value: 'classic' }, 'Обычные шахматы'),
+);
+modeSelect.value = 'dep';
+
+const modeLabel = h('label', { for: 'game-mode', class: 'game-mode-label' }, 'Режим игры');
+const modeRow = h('div', { class: 'game-mode-row' }, modeLabel, modeSelect);
+const modeCard = h('div', { class: 'card lobby-card mode-card' }, modeRow);
+
+function getSelectedMode() {
+  return modeSelect.value === 'classic' ? 'classic' : 'dep';
+}
+
 // 1. Активная партия
 const goBackActive = h('a', { href: '/index.html', class: 'btn btn-gold btn-block' }, 'Вернуться');
 const activeCard = h('div', { class: 'card game-card', hidden: true },
@@ -48,7 +72,7 @@ const dailyCard = h('div', { class: 'card lobby-card' },
   dailyNote,
 );
 
-main.append(activeCard, playCard, friendCard, dailyCard);
+main.append(activeCard, modeCard, playCard, friendCard, dailyCard);
 document.body.appendChild(main);
 
 // ---------- helpers ----------
@@ -83,33 +107,73 @@ function fmtElapsed(totalSec) {
 }
 
 // ---------- 1. активная партия ----------
-const activeGame = await api('GET', '/me/active-game').catch(() => null);
-if (activeGame?.game_id) {
-  goBackActive.setAttribute('href', '/game.html?id=' + encodeURIComponent(activeGame.game_id));
-  activeCard.hidden = false;
-  tcRow.hidden = true;
-  friendControls.hidden = true;
-} else {
-  initPlayOnline();
-  initFriend();
-}
+let isRestoringQueue = true;
+let isStartingOnline = false;
+let isCancellingSearch = false;
+let isCreatingInvite = false;
+let isCancellingInvite = false;
 
-// ---------- 2. играть онлайн ----------
+const onlineTcButtons = [];
+const friendTcButtons = [];
+
 let searchTc = '';
+let searchMode = 'dep';
 let searchStartedAt = 0;
 let searchTimer = null;
+
+let friendPoll = null;
+let inviteCountdown = null;
+let activeInviteCode = null;
+let activeInviteMode = 'dep';
 
 function searching() {
   return searchTimer !== null;
 }
 
+function updateLobbyControlsState() {
+  const hasActiveGame = Boolean(activeGame?.game_id);
+  const isOnlineBusy = searching() || isStartingOnline || isCancellingSearch || isRestoringQueue;
+  const isFriendBusy = (activeInviteCode !== null) || isCreatingInvite || isCancellingInvite || isRestoringQueue;
+  const isBusy = hasActiveGame || isOnlineBusy || isFriendBusy || isRestoringQueue;
+
+  modeSelect.disabled = isBusy;
+  modeCard.hidden = hasActiveGame;
+
+  tcRow.hidden = hasActiveGame || searching();
+  for (const btn of onlineTcButtons) {
+    btn.disabled = isBusy;
+  }
+
+  friendControls.hidden = hasActiveGame || (activeInviteCode !== null);
+  for (const btn of friendTcButtons) {
+    btn.disabled = isBusy;
+  }
+}
+
+let activeGame = null;
+updateLobbyControlsState();
+
+activeGame = await api('GET', '/me/active-game').catch(() => null);
+if (activeGame?.game_id) {
+  isRestoringQueue = false;
+  goBackActive.setAttribute('href', '/game.html?id=' + encodeURIComponent(activeGame.game_id));
+  activeCard.hidden = false;
+  modeCard.hidden = true;
+  tcRow.hidden = true;
+  friendControls.hidden = true;
+  updateLobbyControlsState();
+} else {
+  initLobbyPlay();
+}
+
+// ---------- 2. играть онлайн ----------
 function stopSearch(pollCancelToast) {
   if (searchTimer === null) return;
   clearInterval(searchTimer);
   searchTimer = null;
-  tcRow.hidden = activeGame?.game_id !== null;
   searchBox.hidden = true;
   window.removeEventListener('pagehide', leaveQueue);
+  updateLobbyControlsState();
   if (pollCancelToast) toast('Поиск отменён', 'info');
 }
 
@@ -125,23 +189,35 @@ async function leaveQueue() {
   }
 }
 
-function enterSearch(tc) {
+function enterSearch(tc, mode = null) {
   if (searchTimer !== null) return;
   searchTc = tc;
+  searchMode = mode || getSelectedMode();
   searchStartedAt = Date.now();
-  tcRow.hidden = true;
   searchBox.hidden = false;
-  searchTimer = setInterval(async () => {
+  updateLobbyControlsState();
+
+  const updateSearchLine = () => {
     clear(searchLine);
     searchLine.append(
-      'Ищем соперника · ' + searchTc + ' · ' + fmtElapsed(Math.floor((Date.now() - searchStartedAt) / 1000)),
+      'Ищем соперника · ' + modeName(searchMode) + ' · ' + searchTc + ' · ' + fmtElapsed(Math.floor((Date.now() - searchStartedAt) / 1000)),
     );
+  };
+  updateSearchLine();
+
+  searchTimer = setInterval(async () => {
+    updateSearchLine();
     try {
       const status = await api('GET', '/matchmaking/status');
       if (status.status === 'matched' && status.game_id) {
         location.href = '/game.html?id=' + encodeURIComponent(status.game_id);
       } else if (status.status === 'idle') {
         stopSearch(true);
+      } else if (status.status === 'queued') {
+        if (status.mode && status.mode !== searchMode) {
+          searchMode = status.mode;
+          modeSelect.value = status.mode;
+        }
       }
     } catch {
       /* сеть моргнула — продолжим на следующем тике */
@@ -150,23 +226,40 @@ function enterSearch(tc) {
 }
 
 cancelSearch.addEventListener('click', async () => {
-  stopSearch(false);
-  await leaveQueue();
-  toast('Поиск отменён', 'info');
+  if (isCancellingSearch || !searching()) return;
+  isCancellingSearch = true;
+  cancelSearch.disabled = true;
+  updateLobbyControlsState();
+  try {
+    await api('DELETE', '/matchmaking/queue');
+    stopSearch(false);
+    toast('Поиск отменён', 'info');
+  } catch (e) {
+    toast(e.message || 'Ошибка отмены поиска', 'error');
+  } finally {
+    isCancellingSearch = false;
+    cancelSearch.disabled = false;
+    updateLobbyControlsState();
+  }
 });
 
 window.addEventListener('pagehide', () => {
   if (searching()) leaveQueue();
 });
 
-async function initPlayOnline() {
-  const config = await api('GET', '/config');
+function initOnlineControls(config) {
   for (const tc of config.time_controls ?? []) {
     const btn = h('button', { type: 'button', class: 'btn btn-ghost btn-tc' }, tc);
     btn.addEventListener('click', async () => {
+      if (isRestoringQueue || isStartingOnline || searching() || isCreatingInvite || activeInviteCode !== null || isCancellingSearch || isCancellingInvite) {
+        return;
+      }
+      isStartingOnline = true;
+      updateLobbyControlsState();
+      const chosenMode = getSelectedMode();
       try {
-        await api('POST', '/matchmaking/queue', { time_control: tc });
-        enterSearch(tc);
+        await api('POST', '/matchmaking/queue', { time_control: tc, mode: chosenMode });
+        enterSearch(tc, chosenMode);
       } catch (e) {
         if (e.code === 'ALREADY_IN_GAME') {
           const active = await api('GET', '/me/active-game');
@@ -174,50 +267,69 @@ async function initPlayOnline() {
         } else {
           showError(e);
         }
+      } finally {
+        isStartingOnline = false;
+        updateLobbyControlsState();
       }
     });
+    onlineTcButtons.push(btn);
     tcRow.appendChild(btn);
-  }
-
-  // Обновили страницу во время поиска — сразу вернуть режим поиска.
-  try {
-    const status = await api('GET', '/matchmaking/status');
-    if (status.status === 'queued') enterSearch(status.time_control);
-    else if (status.status === 'matched' && status.game_id) {
-      location.href = '/game.html?id=' + encodeURIComponent(status.game_id);
-    }
-  } catch {
-    /* просто не показываем поиск */
   }
 }
 
-// ---------- 3. сыграть с другом ----------
-let friendPoll = null;
-let inviteCountdown = null;
-
-let activeInviteCode = null;
-let isCreatingInvite = false;
-
-async function initFriend() {
-  const config = await api('GET', '/config');
+function initFriendControls(config) {
   for (const tc of config.time_controls ?? []) {
     const btn = h('button', { type: 'button', class: 'btn btn-ghost btn-tc friend-tc-btn' }, tc);
     btn.addEventListener('click', async () => {
-      if (isCreatingInvite) return;
+      if (isRestoringQueue || isCreatingInvite || activeInviteCode !== null || searching() || isStartingOnline || isCancellingSearch || isCancellingInvite) {
+        return;
+      }
       isCreatingInvite = true;
+      updateLobbyControlsState();
+      const chosenMode = getSelectedMode();
       try {
-        const invite = await api('POST', '/invites', { time_control: tc });
+        const invite = await api('POST', '/invites', { time_control: tc, mode: chosenMode });
         renderFriendInvite(invite);
       } catch (e) {
         showError(e);
       } finally {
         isCreatingInvite = false;
+        updateLobbyControlsState();
       }
     });
+    friendTcButtons.push(btn);
     friendControls.appendChild(btn);
   }
 }
 
+async function initLobbyPlay() {
+  try {
+    const config = await api('GET', '/config');
+    initOnlineControls(config);
+    initFriendControls(config);
+    updateLobbyControlsState();
+
+    try {
+      const status = await api('GET', '/matchmaking/status');
+      if (status.status === 'queued') {
+        const mode = status.mode || 'dep';
+        modeSelect.value = mode;
+        enterSearch(status.time_control, mode);
+      } else if (status.status === 'matched' && status.game_id) {
+        location.href = '/game.html?id=' + encodeURIComponent(status.game_id);
+      }
+    } catch {
+      /* просто не показываем поиск */
+    }
+  } catch (e) {
+    showError(e);
+  } finally {
+    isRestoringQueue = false;
+    updateLobbyControlsState();
+  }
+}
+
+// ---------- 3. сыграть с другом ----------
 function stopFriendTimers() {
   if (friendPoll !== null) {
     clearInterval(friendPoll);
@@ -231,19 +343,21 @@ function stopFriendTimers() {
 
 function renderFriendIdle(message) {
   activeInviteCode = null;
+  activeInviteMode = 'dep';
   stopFriendTimers();
   clear(friendStates);
-  friendControls.hidden = activeGame?.game_id !== null;
+  updateLobbyControlsState();
   if (message) friendStates.append(h('p', { class: 'note' }, message));
 }
 
 function renderFriendInvite(invite) {
   stopFriendTimers();
   clear(friendStates);
-  friendControls.hidden = true;
 
   const currentCode = invite.code;
   activeInviteCode = currentCode;
+  activeInviteMode = invite.mode || getSelectedMode();
+  updateLobbyControlsState();
 
   const preselectedFriendId = new URLSearchParams(location.search).get('friend');
 
@@ -252,6 +366,12 @@ function renderFriendInvite(invite) {
   const copy = h('button', { type: 'button', class: 'btn btn-ghost' }, 'Копировать');
   const countdown = h('span', { class: 'mono invite-countdown' }, '');
   const cancel = h('button', { type: 'button', class: 'btn btn-ghost' }, 'Отменить');
+
+  const currentModeTitle = modeName(activeInviteMode);
+  const inviteHeader = h('div', { class: 'invite-mode-info' },
+    h('span', { class: 'invite-mode-badge' }, currentModeTitle),
+    h('span', { class: 'mono note' }, ' · ' + (invite.time_control || '')),
+  );
 
   copy.addEventListener('click', async () => {
     if (navigator.clipboard) {
@@ -269,13 +389,27 @@ function renderFriendInvite(invite) {
   });
 
   cancel.addEventListener('click', async () => {
-    activeInviteCode = null;
+    if (isCancellingInvite || activeInviteCode !== currentCode) return;
+    isCancellingInvite = true;
+    cancel.disabled = true;
+    updateLobbyControlsState();
     try {
-      await api('DELETE', '/invites/' + encodeURIComponent(invite.code));
+      await api('DELETE', '/invites/' + encodeURIComponent(currentCode));
+      if (activeInviteCode === currentCode) {
+        renderFriendIdle();
+        toast('Приглашение отменено', 'info');
+      }
     } catch (e) {
-      toast(e.message, 'error');
+      if (activeInviteCode === currentCode) {
+        toast(e.message || 'Ошибка отмены приглашения', 'error');
+      }
+    } finally {
+      isCancellingInvite = false;
+      if (activeInviteCode === currentCode) {
+        cancel.disabled = false;
+      }
+      updateLobbyControlsState();
     }
-    renderFriendIdle();
   });
 
   friendPoll = setInterval(async () => {
@@ -376,15 +510,16 @@ function renderFriendInvite(invite) {
   });
 
   const quickInviteBox = h('div', { class: 'lobby-friend-invite' },
-    h('h4', { class: 'section-title' }, 'Быстрое приглашение друга'),
+    h('h4', { class: 'section-title' }, 'Быстрое приглашение друга (' + currentModeTitle + ')'),
     picker,
     h('div', { class: 'friend-send-row' }, sendBtn),
     sendStatus,
   );
 
   friendStates.append(
+    inviteHeader,
     quickInviteBox,
-    h('p', { class: 'note' }, 'Или отправьте другу публичную ссылку:'),
+    h('p', { class: 'note' }, 'Или отправьте другу публичную ссылку (' + currentModeTitle + '):'),
     h('div', { class: 'invite-row' }, field, copy),
     h('div', { class: 'invite-meta' }, countdown, cancel),
   );
