@@ -17,7 +17,7 @@ UserDep = Annotated[User, Depends(current_user)]
 
 @router.post("/matchmaking/queue", status_code=202)
 async def join_queue(body: TimeControlIn, user: UserDep, db: DbDep) -> dict:
-    await matchmaking.enqueue(db, user, body.time_control)
+    await matchmaking.enqueue(db, user, body.time_control, mode=body.mode)
     return {"status": "queued"}
 
 
