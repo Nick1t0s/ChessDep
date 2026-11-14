@@ -63,6 +63,7 @@ async def game_events(db: AsyncSession, game: Game, after_seq: int) -> dict:
         game=EventGameOut(
             id=str(game.id),
             status=game.status,
+            mode=game.mode,
             result=game.result,
             end_reason=game.end_reason,
             time_control=game.time_control,
@@ -162,6 +163,7 @@ async def user_games(
                 color=color,
                 result=game.result,
                 end_reason=game.end_reason,
+                mode=game.mode,
                 time_control=game.time_control,
                 finished_at=game.finished_at,
                 elo_delta=elo_delta,

@@ -32,6 +32,7 @@ class TimeControlIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     time_control: str
+    mode: Literal["dep", "classic"] = "dep"
 
 
 class PieceSquareOut(BaseModel):
@@ -74,6 +75,7 @@ class GameStateOut(BaseModel):
     id: str
     version: int
     status: str
+    mode: Literal["dep", "classic"] = "dep"
     time_control: str
     you: str
     turn: str
@@ -174,6 +176,7 @@ class GameHistoryItem(BaseModel):
     color: str
     result: str | None
     end_reason: str | None
+    mode: Literal["dep", "classic"] = "dep"
     time_control: str
     finished_at: datetime
     elo_delta: int | None

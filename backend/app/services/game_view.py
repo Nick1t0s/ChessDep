@@ -78,6 +78,7 @@ def build_state(
         id=str(game.id),
         version=game.version,
         status=game.status,
+        mode=game.mode,
         time_control=game.time_control,
         you=you,
         turn=turn,
@@ -93,7 +94,7 @@ def build_state(
             server_time_ms=to_ms(now),
         ),
         deps=DepsOut(
-            limit=DEP_LIMIT_PER_GAME,
+            limit=0 if game.mode == "classic" else DEP_LIMIT_PER_GAME,
             white_used=game.white_deps,
             black_used=game.black_deps,
             used_this_turn=game.dep_used_this_turn,
@@ -117,6 +118,13 @@ def build_state(
 
 
 def build_dep_options(game: Game, viewer_color: str, multiplier: float) -> DepOptionsOut:
+    if game.mode == "classic":
+        return DepOptionsOut(
+            available=False,
+            unavailable_reason="DEP_DISABLED",
+            deps_left=0,
+            pieces=[],
+        )
     active = game.status == "active"
     turn = turn_color(game)
     used = game.white_deps if viewer_color == "white" else game.black_deps

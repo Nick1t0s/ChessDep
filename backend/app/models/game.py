@@ -31,6 +31,7 @@ class Game(Base):
     __tablename__ = "games"
     __table_args__ = (
         CheckConstraint("status IN ('active', 'finished', 'aborted')", name="status_whitelist"),
+        CheckConstraint("mode IN ('dep', 'classic')", name="mode_whitelist"),
         CheckConstraint("draw_offer_by IN ('white', 'black')", name="draw_offer_by_whitelist"),
         CheckConstraint("result IN ('white', 'black', 'draw')", name="result_whitelist"),
         CheckConstraint(
@@ -44,6 +45,7 @@ class Game(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="active", server_default="active")
+    mode: Mapped[str] = mapped_column(Text, nullable=False, default="dep", server_default="dep")
     time_control: Mapped[str] = mapped_column(Text, nullable=False)
     base_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     inc_ms: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -133,11 +135,13 @@ class GameEvent(Base):
 class Invite(Base):
     __tablename__ = "invites"
     __table_args__ = (
+        CheckConstraint("mode IN ('dep', 'classic')", name="mode_whitelist"),
         Index("ix_invites_source_game_id_creator_id", "source_game_id", "creator_id"),
     )
 
     code: Mapped[str] = mapped_column(Text, primary_key=True)
     creator_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    mode: Mapped[str] = mapped_column(Text, nullable=False, default="dep", server_default="dep")
     time_control: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
