@@ -1,5 +1,6 @@
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import chess
 from sqlalchemy import delete, func, select
@@ -147,8 +148,16 @@ async def _guard_action(
 
 
 async def create_game(
-    db: AsyncSession, user_a_id: int, user_b_id: int, time_control: str, now: datetime
+    db: AsyncSession,
+    user_a_id: int,
+    user_b_id: int,
+    time_control: str,
+    now: datetime,
+    *,
+    mode: Literal["dep", "classic"] = "dep",
 ) -> Game:
+    if mode not in ("dep", "classic"):
+        raise AppError(400, "INVALID_MODE", "Недопустимый режим игры")
     time_controls = await get_setting(db, "time_controls")
     if time_control not in time_controls:
         raise AppError(400, "INVALID_TIME_CONTROL", "Недопустимый контроль времени")
@@ -172,6 +181,7 @@ async def create_game(
     game = Game(
         id=uuid.uuid4(),
         status="active",
+        mode=mode,
         time_control=time_control,
         base_ms=base_ms,
         inc_ms=inc_ms,
@@ -275,6 +285,8 @@ async def do_dep(
     now: datetime,
 ) -> tuple[Game, DepResolution, int]:
     game, color = await _guard_action(db, user.id, game_id, expected_version, now)
+    if game.mode == "classic":
+        raise AppError(400, "DEP_DISABLED", "Деп недоступен в классическом режиме")
     if turn_color(game) != color:
         raise _NOT_YOUR_TURN
     if game.dep_used_this_turn:

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -18,6 +18,7 @@ class EventGameOut(BaseModel):
 
     id: str
     status: str
+    mode: Literal["dep", "classic"] = "dep"
     result: str | None
     end_reason: str | None
     time_control: str

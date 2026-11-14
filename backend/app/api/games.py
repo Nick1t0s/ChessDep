@@ -71,6 +71,7 @@ async def get_live_games(
     return [
         {
             "id": str(game.id),
+            "mode": game.mode,
             "time_control": game.time_control,
             "ply": game.ply,
             "created_at": game.created_at.isoformat(),
