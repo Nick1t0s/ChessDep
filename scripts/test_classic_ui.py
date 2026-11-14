@@ -4,9 +4,12 @@ Tests:
   - Real select#game-mode with accessible label 'Режим игры', options 'dep' and 'classic', default 'dep'.
   - Selecting 'classic' sends mode='classic' in POST /matchmaking/queue and POST /invites.
   - Restoration of queued classic mode from GET /matchmaking/status.
-  - Locking select#game-mode during search/active invite, unlocking on cancel, re-selection allowed.
-  - Absence of dep button and dep counters in classic game (player, spectator, finished-history).
-  - Preservation of piece PNG images with naturalWidth > 0 on board and drag ghost.
+  - Delayed initial GET /matchmaking/status: controls locked until response arrives, search preserved.
+  - Full friend invite lifecycle: create classic, cancel, switch to dep, create dep, cancel.
+  - DELETE failure handling: control remains locked until successful retry (invite and queue).
+  - Absence of dep button & counters in classic mode (player, spectator, finished view, history viewing).
+  - Real history position viewing via move cell click, banner verification, and exit view.
+  - Decoded PNG images on board and drag ghost with naturalWidth > 0.
   - Normal chess legal moves via click and drag.
   - Mobile responsive screenshot test (viewport 390x844).
 
@@ -17,18 +20,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 from playwright.sync_api import Error as PlaywrightError, Page, sync_playwright
 
-# Import reusable server runner, helpers, and fixtures from test_game_ui
 sys.path.insert(0, os.path.dirname(__file__))
 from test_game_ui import (
+    FAKE_WS_SCRIPT,
     INITIAL_BOARD,
     MOCK_ASSET,
     WHITE_LEGAL_MOVES,
@@ -51,6 +54,10 @@ class ClassicUITestContext:
         self.post_invite_payloads: List[Dict[str, Any]] = []
         self.post_moves: List[Dict[str, Any]] = []
         self.delete_queue_called = False
+        self.delete_invite_calls: List[str] = []
+
+        self.fail_delete_invite = False
+        self.fail_delete_queue = False
 
         self.queue_status: Dict[str, Any] = {
             "status": "idle",
@@ -60,7 +67,6 @@ class ClassicUITestContext:
         }
         self.active_game_id: Optional[str] = None
 
-        # Build game state with mode="classic" and deps.limit=0
         state = make_game_state(game_id=game_id)
         state["mode"] = "classic"
         state["deps"]["limit"] = 0
@@ -76,7 +82,22 @@ class ClassicUITestContext:
             "pieces": [],
         }
 
+        self.events: List[Dict[str, Any]] = [
+            {
+                "seq": 1,
+                "ply": 1,
+                "kind": "move",
+                "actor": "white",
+                "payload": {
+                    "san": "e4",
+                    "uci": "e2e4",
+                    "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+                },
+            }
+        ]
+
         self.page.on("pageerror", lambda err: self.errors.append(str(err)))
+        self.page.add_init_script(FAKE_WS_SCRIPT)
         self._setup_routes()
 
     def _setup_routes(self) -> None:
@@ -133,7 +154,7 @@ class ClassicUITestContext:
             route.fulfill(
                 status=200,
                 content_type="application/json",
-                body=json.dumps([]),
+                body=json.dumps({"items": []}),
             )
 
         def handle_matchmaking_queue(route: Any, request: Any) -> None:
@@ -152,6 +173,15 @@ class ClassicUITestContext:
                     body=json.dumps({"status": "queued"}),
                 )
             elif request.method == "DELETE":
+                if self.fail_delete_queue:
+                    route.fulfill(
+                        status=500,
+                        content_type="application/json",
+                        body=json.dumps({
+                            "error": {"code": "QUEUE_LEAVE_FAILED", "message": "Queue leave failed"}
+                        }),
+                    )
+                    return
                 self.delete_queue_called = True
                 self.queue_status = {
                     "status": "idle",
@@ -174,15 +204,30 @@ class ClassicUITestContext:
             if request.method == "POST":
                 data = json.loads(request.post_data or "{}")
                 self.post_invite_payloads.append(data)
+                exp = (datetime.now(timezone.utc) + timedelta(minutes=10)).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
                 route.fulfill(
                     status=200,
                     content_type="application/json",
                     body=json.dumps({
-                        "code": "testinvite123",
-                        "expires_at": "2026-11-14T18:00:00Z",
+                        "code": "classic10c",
+                        "time_control": data.get("time_control", "3+2"),
+                        "mode": data.get("mode", "dep"),
+                        "expires_at": exp,
                     }),
                 )
             elif request.method == "DELETE":
+                if self.fail_delete_invite:
+                    route.fulfill(
+                        status=500,
+                        content_type="application/json",
+                        body=json.dumps({
+                            "error": {"code": "INVITE_CANCEL_FAILED", "message": "Cancel failed"}
+                        }),
+                    )
+                    return
+                self.delete_invite_calls.append(urlparse(request.url).path)
                 route.fulfill(status=204)
             else:
                 route.fulfill(status=200, content_type="application/json", body="{}")
@@ -200,7 +245,7 @@ class ClassicUITestContext:
                 route.fulfill(
                     status=200,
                     content_type="application/json",
-                    body=json.dumps({"events": []}),
+                    body=json.dumps({"events": self.events}),
                 )
             elif path.endswith("/chat") and method == "GET":
                 route.fulfill(
@@ -233,10 +278,8 @@ class ClassicUITestContext:
                 route.fulfill(status=200, content_type="application/json", body="{}")
 
         def handle_skins(route: Any) -> None:
-            # Serve real decoded seed PNG images from repository
             seed_dir = os.path.join(self.root_dir, "backend", "app", "seed_images")
-            filename = "base-wp.png"
-            path = os.path.join(seed_dir, filename)
+            path = os.path.join(seed_dir, "base-wp.png")
             if os.path.exists(path):
                 with open(path, "rb") as f:
                     route.fulfill(status=200, content_type="image/png", body=f.read())
@@ -252,6 +295,7 @@ class ClassicUITestContext:
         self.page.route("**/api/v1/matchmaking/queue*", handle_matchmaking_queue)
         self.page.route("**/api/v1/matchmaking/status*", handle_matchmaking_status)
         self.page.route("**/api/v1/invites*", handle_invites)
+        self.page.route("**/api/v1/invites/**", handle_invites)
         self.page.route("**/api/v1/games/**", handle_game)
         self.page.route("**/api/v1/skins/**", handle_skins)
 
@@ -307,9 +351,7 @@ def run_tests(
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=exec_path, headless=headless)
 
-        # -------------------------------------------------------------
-        # 1. Lobby: select#game-mode exists, accessible label, options, default 'dep'
-        # -------------------------------------------------------------
+        # 1. Lobby select#game-mode contract
         def t_lobby_mode_select_contract() -> None:
             ctx = browser.new_context(viewport={"width": 1280, "height": 800})
             page = ctx.new_page()
@@ -318,127 +360,148 @@ def run_tests(
             page.wait_for_selector("#game-mode", timeout=5000)
 
             select_el = page.locator("#game-mode")
-            assert select_el.is_visible(), "select#game-mode must be visible"
+            assert select_el.is_visible()
 
-            # Check accessible label «Режим игры»
             label_text = page.evaluate("""() => {
                 const sel = document.getElementById('game-mode');
                 if (!sel) return '';
-                const ariaLabel = sel.getAttribute('aria-label') || '';
-                const id = sel.getAttribute('id');
-                const lbl = document.querySelector(`label[for="${id}"]`);
+                const aria = sel.getAttribute('aria-label') || '';
+                const lbl = document.querySelector(`label[for="${sel.id}"]`);
                 const parentLbl = sel.closest('label');
-                return (ariaLabel + ' ' + (lbl ? lbl.textContent : '') + ' ' + (parentLbl ? parentLbl.textContent : '')).trim();
+                return (aria + ' ' + (lbl ? lbl.textContent : '') + ' ' + (parentLbl ? parentLbl.textContent : '')).trim();
             }""")
-            assert "Режим игры" in label_text, f"Accessible label 'Режим игры' missing: got '{label_text}'"
+            assert "Режим игры" in label_text, f"Accessible label missing: got '{label_text}'"
+            assert select_el.input_value() == "dep"
 
-            # Default value is 'dep'
-            val = select_el.input_value()
-            assert val == "dep", f"Default mode must be 'dep', got '{val}'"
-
-            # Check options 'dep' and 'classic'
             options = page.evaluate("""() => {
                 const sel = document.getElementById('game-mode');
                 return Array.from(sel.options).map(o => ({ value: o.value, text: o.text.trim() }));
             }""")
-            values = {o["value"] for o in options}
-            assert "dep" in values and "classic" in values, f"Expected 'dep' and 'classic' in options: {options}"
+            vals = {o["value"] for o in options}
+            assert "dep" in vals and "classic" in vals
+
             tc.assert_no_errors()
             ctx.close()
         check("Lobby select#game-mode label, options, and default 'dep'", t_lobby_mode_select_contract)
 
-        # -------------------------------------------------------------
-        # 2. Matchmaking & Invite POST payloads pass selected mode
-        # -------------------------------------------------------------
-        def t_lobby_send_classic_payloads() -> None:
+        # 2. Delayed initial status holds controls locked until response arrives
+        def t_delayed_initial_status_lock() -> None:
             ctx = browser.new_context(viewport={"width": 1280, "height": 800})
             page = ctx.new_page()
             tc = ClassicUITestContext(page, artifacts_dir, root_dir, game_id)
+
+            held_routes: List[Any] = []
+            page.route("**/api/v1/matchmaking/status*", lambda route: held_routes.append(route))
+
             page.goto(lobby_url)
             page.wait_for_selector("#game-mode", timeout=5000)
+            page.wait_for_selector(".online-tc-grid button", state="attached", timeout=5000)
 
-            # Select classic mode
-            page.select_option("#game-mode", "classic")
-            assert page.input_value("#game-mode") == "classic"
+            # While status is held, select and both button grids must be disabled
+            assert page.is_disabled("#game-mode"), "select#game-mode must be locked while status is pending"
+            for btn in page.locator(".online-tc-grid button").all():
+                assert btn.is_disabled(), "Online button must be disabled while status is pending"
+            for btn in page.locator(".friend-tc-grid button").all():
+                assert btn.is_disabled(), "Friend button must be disabled while status is pending"
 
-            # Click online matchmaking button '3+2'
-            btn_online = page.locator(".online-tc-grid .btn-tc:has-text('3+2')")
-            btn_online.wait_for(state="visible", timeout=5000)
-            btn_online.click()
-            page.wait_for_timeout(200)
+            # Fulfill with queued classic status
+            assert len(held_routes) > 0, "Initial status request was not intercepted"
+            held_route = held_routes.pop(0)
+            held_route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "status": "queued",
+                    "time_control": "3+2",
+                    "mode": "classic",
+                    "game_id": None,
+                }),
+            )
 
-            # Verify POST /matchmaking/queue payload
-            assert len(tc.post_queue_payloads) == 1, f"Expected 1 queue POST, got {tc.post_queue_payloads}"
-            assert tc.post_queue_payloads[0].get("mode") == "classic"
-            assert tc.post_queue_payloads[0].get("time_control") == "3+2"
-
-            # Verify select#game-mode is disabled while search is active
-            assert page.is_disabled("#game-mode"), "select#game-mode must be disabled during active queue"
-
-            # Reset page for friend invite test
-            ctx.close()
-            ctx2 = browser.new_context(viewport={"width": 1280, "height": 800})
-            page2 = ctx2.new_page()
-            tc2 = ClassicUITestContext(page2, artifacts_dir, root_dir, game_id)
-            page2.goto(lobby_url)
-            page2.wait_for_selector("#game-mode", timeout=5000)
-
-            page2.select_option("#game-mode", "classic")
-            btn_friend = page2.locator(".friend-tc-grid .friend-tc-btn:has-text('3+2')")
-            btn_friend.wait_for(state="visible", timeout=5000)
-            btn_friend.click()
-            page2.wait_for_timeout(200)
-
-            # Verify POST /invites payload
-            assert len(tc2.post_invite_payloads) == 1, f"Expected 1 invite POST, got {tc2.post_invite_payloads}"
-            assert tc2.post_invite_payloads[0].get("mode") == "classic"
-            assert tc2.post_invite_payloads[0].get("time_control") == "3+2"
-            tc2.assert_no_errors()
-            ctx2.close()
-        check("Online queue and friend invite payloads include mode='classic'", t_lobby_send_classic_payloads)
-
-        # -------------------------------------------------------------
-        # 3. Restore queued classic, cancel search, re-enable selection
-        # -------------------------------------------------------------
-        def t_restore_queued_classic_and_cancel() -> None:
-            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
-            page = ctx.new_page()
-            tc = ClassicUITestContext(page, artifacts_dir, root_dir, game_id)
-            # Backend matchmaking/status indicates queued classic 3+2
-            tc.queue_status = {
-                "status": "queued",
-                "time_control": "3+2",
-                "mode": "classic",
-                "game_id": None,
-            }
-            page.goto(lobby_url)
-
-            # Search box should be shown with active timer
+            # After arrival: search is shown, classic selected, lock preserved
             page.wait_for_selector(".search-box:not([hidden])", timeout=5000)
-            # select#game-mode must restore value to 'classic' and be disabled
-            page.wait_for_selector("#game-mode", timeout=5000)
-            assert page.input_value("#game-mode") == "classic", "select#game-mode must restore 'classic'"
-            assert page.is_disabled("#game-mode"), "select#game-mode must be locked while searching"
-
-            # Click cancel search button
-            cancel_btn = page.locator(".search-box button:has-text('Отмена')")
-            cancel_btn.click()
-            page.wait_for_timeout(200)
-
-            assert tc.delete_queue_called, "DELETE /matchmaking/queue was not called on cancel"
-            # After cancel: select#game-mode must be enabled and re-selection allowed
-            assert not page.is_disabled("#game-mode"), "select#game-mode must be re-enabled after search cancel"
-            page.select_option("#game-mode", "dep")
-            assert page.input_value("#game-mode") == "dep"
-            page.select_option("#game-mode", "classic")
             assert page.input_value("#game-mode") == "classic"
+            assert page.is_disabled("#game-mode")
+
             tc.assert_no_errors()
             ctx.close()
-        check("Restore queued classic, lock select, unlock on cancel", t_restore_queued_classic_and_cancel)
+        check("Delayed matchmaking/status holds controls and preserves classic lock", t_delayed_initial_status_lock)
 
-        # -------------------------------------------------------------
-        # 4. Classic Game UI: Player view (no dep button, mode title, PNG naturalWidth > 0)
-        # -------------------------------------------------------------
+        # 3. Friend invite lifecycle regression and cancel error handling
+        def t_friend_invite_lifecycle_regression_and_delete_errors() -> None:
+            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            page = ctx.new_page()
+            tc = ClassicUITestContext(page, artifacts_dir, root_dir, game_id)
+            page.goto(lobby_url)
+            page.wait_for_selector("#game-mode", timeout=5000)
+
+            # 3a. Create classic invite
+            page.select_option("#game-mode", "classic")
+            page.locator(".friend-tc-grid .friend-tc-btn:has-text('3+2')").click()
+            page.wait_for_selector(".invite-link", timeout=5000)
+            assert page.is_disabled("#game-mode")
+            assert len(tc.post_invite_payloads) == 1
+            assert tc.post_invite_payloads[0].get("mode") == "classic"
+
+            # Cancel classic invite -> mode unlocked
+            page.locator(".friend-box button:has-text('Отменить')").click()
+            page.wait_for_selector(".friend-tc-grid:not([hidden])", timeout=5000)
+            assert len(tc.delete_invite_calls) == 1
+            assert not page.is_disabled("#game-mode")
+
+            # 3b. Switch to dep and create invite, then cancel
+            page.select_option("#game-mode", "dep")
+            assert page.input_value("#game-mode") == "dep"
+            page.locator(".friend-tc-grid .friend-tc-btn:has-text('3+2')").click()
+            page.wait_for_selector(".invite-link", timeout=5000)
+            assert page.is_disabled("#game-mode")
+            assert len(tc.post_invite_payloads) == 2
+            assert tc.post_invite_payloads[1].get("mode") == "dep"
+
+            page.locator(".friend-box button:has-text('Отменить')").click()
+            page.wait_for_selector(".friend-tc-grid:not([hidden])", timeout=5000)
+            assert len(tc.delete_invite_calls) == 2
+            assert not page.is_disabled("#game-mode")
+
+            # 3c. Error on DELETE invite keeps control locked until retry succeeds
+            page.select_option("#game-mode", "classic")
+            page.locator(".friend-tc-grid .friend-tc-btn:has-text('3+2')").click()
+            page.wait_for_selector(".invite-link", timeout=5000)
+            assert page.is_disabled("#game-mode")
+
+            tc.fail_delete_invite = True
+            page.locator(".friend-box button:has-text('Отменить')").click()
+            page.wait_for_timeout(200)
+            assert page.is_disabled("#game-mode"), "Control must remain locked after DELETE invite failure"
+
+            tc.fail_delete_invite = False
+            cancel_btn = page.locator(".friend-box button:has-text('Отменить')")
+            cancel_btn.click()
+            page.wait_for_selector(".friend-tc-grid:not([hidden])", timeout=5000)
+            assert not page.is_disabled("#game-mode")
+
+            # 3d. Error on DELETE queue keeps control locked until retry succeeds
+            page.locator(".online-tc-grid .btn-tc:has-text('3+2')").click()
+            page.wait_for_selector(".search-box:not([hidden])", timeout=5000)
+            assert page.is_disabled("#game-mode")
+            assert tc.post_queue_payloads[-1] == {"time_control": "3+2", "mode": "classic"}
+
+            tc.fail_delete_queue = True
+            page.locator(".search-box button:has-text('Отмена')").click()
+            page.wait_for_timeout(200)
+            assert page.is_disabled("#game-mode"), "Control must remain locked after DELETE queue failure"
+
+            tc.fail_delete_queue = False
+            cancel_q_btn = page.locator(".search-box button:has-text('Отмена')")
+            cancel_q_btn.click()
+            page.wait_for_selector(".online-tc-grid:not([hidden])", timeout=5000)
+            assert not page.is_disabled("#game-mode")
+
+            tc.assert_no_errors()
+            ctx.close()
+        check("Friend invite lifecycle regression and cancel error handling", t_friend_invite_lifecycle_regression_and_delete_errors)
+
+        # 4. Classic game player view: hidden dep controls, mode title, and real PNGs
         def t_classic_game_player_view() -> None:
             ctx = browser.new_context(viewport={"width": 1280, "height": 800})
             page = ctx.new_page()
@@ -449,70 +512,83 @@ def run_tests(
             page.goto(game_url)
             tc.wait_board()
 
-            # Mode title/badge check
             body_text = page.inner_text("body")
-            assert "Обычные шахматы" in body_text or "Классический" in body_text, (
-                "Mode title for classic chess not displayed in game UI"
-            )
+            assert "Обычные шахматы" in body_text or "Классический" in body_text
 
-            # Dep button must be hidden or absent in classic mode
             dep_btn = page.locator('button:has-text("Деп")')
-            assert dep_btn.count() == 0 or not dep_btn.first.is_visible(), (
-                "Dep button must not be visible in classic mode"
-            )
+            assert dep_btn.count() == 0 or not dep_btn.first.is_visible()
 
-            # Dep counters (.btn-cap / counters) must not be visible
             dep_caps = page.locator(".btn-cap")
-            assert dep_caps.count() == 0 or not dep_caps.first.is_visible(), (
-                "Dep counters must not be visible in classic mode"
-            )
+            assert dep_caps.count() == 0 or not dep_caps.first.is_visible()
 
-            # Piece images must load decoded PNGs with naturalWidth > 0
             board_img = page.locator('.sq[data-square="e2"] img.piece-img')
             board_img.wait_for(state="visible", timeout=5000)
             nw = page.evaluate("(el) => el.naturalWidth", board_img.element_handle())
-            assert nw > 0, f"Expected positive naturalWidth on classic piece image, got {nw}"
+            assert nw > 0, f"Expected positive naturalWidth on piece image, got {nw}"
 
             tc.assert_no_errors()
             ctx.close()
         check("Classic game player view: hidden dep button & real PNG naturalWidth > 0", t_classic_game_player_view)
 
-        # -------------------------------------------------------------
-        # 5. Classic Game UI: Spectator and Finished-history views
-        # -------------------------------------------------------------
-        def t_classic_game_spectator_and_history() -> None:
+        # 5. Classic game history viewing via move row click
+        def t_classic_game_history_view() -> None:
+            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            page = ctx.new_page()
+            tc = ClassicUITestContext(page, artifacts_dir, root_dir, game_id)
+            tc.current_state["mode"] = "classic"
+            tc.current_state["you"] = "white"
+
+            page.goto(game_url)
+            tc.wait_board()
+
+            # Click move row in moves list
+            mv_cell = page.locator('.mv-cell[data-seq="1"]')
+            mv_cell.wait_for(state="visible", timeout=5000)
+            mv_cell.click()
+
+            # Position view banner appears
+            view_banner = page.locator(".view-banner:not([hidden])")
+            view_banner.wait_for(state="visible", timeout=5000)
+
+            # Dep controls must remain hidden during history viewing
+            dep_btn = page.locator('button:has-text("Деп")')
+            assert dep_btn.count() == 0 or not dep_btn.first.is_visible()
+
+            # Exit view back to live position
+            exit_btn = page.locator('.view-banner button:has-text("К текущей позиции")')
+            exit_btn.click()
+            page.locator(".view-banner").wait_for(state="hidden", timeout=5000)
+            assert dep_btn.count() == 0 or not dep_btn.first.is_visible()
+
+            tc.assert_no_errors()
+            ctx.close()
+        check("Classic game real history move row view and banner exit", t_classic_game_history_view)
+
+        # 6. Classic game spectator and finished position views
+        def t_classic_game_spectator_and_finished_view() -> None:
             ctx = browser.new_context(viewport={"width": 1280, "height": 800})
             page = ctx.new_page()
             tc = ClassicUITestContext(page, artifacts_dir, root_dir, game_id)
             tc.current_state["mode"] = "classic"
             tc.current_state["you"] = "spectator"
 
-            # Spectator view
             page.goto(f"{game_url}&spec=1")
             tc.wait_board()
             dep_btn = page.locator('button:has-text("Деп")')
-            assert dep_btn.count() == 0 or not dep_btn.first.is_visible(), (
-                "Dep button must not be visible for spectator in classic mode"
-            )
+            assert dep_btn.count() == 0 or not dep_btn.first.is_visible()
 
-            # Finished-history view
             tc.current_state["status"] = "finished"
             tc.current_state["result"] = "white"
             tc.current_state["end_reason"] = "checkmate"
             page.goto(game_url)
             tc.wait_board()
-            dep_btn_fin = page.locator('button:has-text("Деп")')
-            assert dep_btn_fin.count() == 0 or not dep_btn_fin.first.is_visible(), (
-                "Dep button must not be visible in finished classic game"
-            )
+            assert dep_btn.count() == 0 or not dep_btn.first.is_visible()
 
             tc.assert_no_errors()
             ctx.close()
-        check("Classic game spectator and finished view: dep controls hidden", t_classic_game_spectator_and_history)
+        check("Classic game spectator and finished view: dep controls hidden", t_classic_game_spectator_and_finished_view)
 
-        # -------------------------------------------------------------
-        # 6. Moves in classic game: Click and Drag moves
-        # -------------------------------------------------------------
+        # 7. Legal moves: Click and Drag moves
         def t_classic_moves_click_and_drag() -> None:
             ctx = browser.new_context(viewport={"width": 1280, "height": 800})
             page = ctx.new_page()
@@ -522,22 +598,21 @@ def run_tests(
             page.goto(game_url)
             tc.wait_board()
 
-            # 6a. Click move e2->e4
+            # Click move e2->e4
             tc.post_moves.clear()
             page.locator('.sq[data-square="e2"]').click()
             page.locator('.sq[data-square="e4"]').click()
             page.wait_for_timeout(150)
-            assert len(tc.post_moves) == 1, f"Expected 1 move POST, got {len(tc.post_moves)}"
+            assert len(tc.post_moves) == 1
             assert tc.post_moves[0].get("uci") == "e2e4"
 
-            # Reset board for drag move test
+            # Drag move e2->e4
             tc.post_moves.clear()
             tc.current_state = make_game_state(game_id=game_id, version=1)
             tc.current_state["mode"] = "classic"
             page.goto(game_url)
             tc.wait_board()
 
-            # 6b. Drag move e2->e4 with drag ghost inspection
             src = page.locator('.sq[data-square="e2"]')
             dst = page.locator('.sq[data-square="e4"]')
             sb = src.bounding_box()
@@ -547,27 +622,24 @@ def run_tests(
             page.mouse.down()
             page.mouse.move((sb["x"] + db["x"]) / 2, (sb["y"] + db["y"]) / 2, steps=4)
 
-            # Drag ghost must exist with PNG naturalWidth > 0
             ghost = page.locator(".drag-ghost")
             ghost.wait_for(state="visible", timeout=5000)
             ghost_img = ghost.locator("img")
             ghost_img.wait_for(state="visible", timeout=5000)
             gnw = page.evaluate("(el) => el.naturalWidth", ghost_img.element_handle())
-            assert gnw > 0, f"Expected positive naturalWidth on drag ghost img, got {gnw}"
+            assert gnw > 0
 
             page.mouse.move(db["x"] + db["width"] / 2, db["y"] + db["height"] / 2, steps=4)
             page.mouse.up()
             page.wait_for_timeout(150)
-            assert len(tc.post_moves) == 1, f"Expected 1 move POST via drag, got {len(tc.post_moves)}"
+            assert len(tc.post_moves) == 1
             assert tc.post_moves[0].get("uci") == "e2e4"
 
             tc.assert_no_errors()
             ctx.close()
         check("Classic game click and drag moves", t_classic_moves_click_and_drag)
 
-        # -------------------------------------------------------------
-        # 7. Mobile responsive viewport screenshot
-        # -------------------------------------------------------------
+        # 8. Mobile responsive viewport screenshot
         def t_classic_mobile_screenshot() -> None:
             m_ctx = browser.new_context(
                 viewport={"width": 390, "height": 844},
@@ -582,15 +654,13 @@ def run_tests(
             m_page.goto(game_url)
             m_tc.wait_board()
 
-            # Confirm dep button is hidden in mobile view as well
             dep_btn = m_page.locator('button:has-text("Деп")')
             assert dep_btn.count() == 0 or not dep_btn.first.is_visible()
 
-            # Take screenshot and verify non-empty file saved
             shot_path = os.path.join(artifacts_dir, "classic_mobile.png")
             m_page.screenshot(path=shot_path, full_page=True)
-            assert os.path.exists(shot_path), f"Screenshot not found at {shot_path}"
-            assert os.path.getsize(shot_path) > 0, "Screenshot file is empty"
+            assert os.path.exists(shot_path)
+            assert os.path.getsize(shot_path) > 0
 
             m_tc.assert_no_errors()
             m_ctx.close()
