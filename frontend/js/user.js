@@ -60,6 +60,7 @@ if (login === null || !/^[A-Za-z0-9_-]{3,16}$/.test(login)) {
           h('thead', null, h('tr', null,
             h('th', null, 'Дата'),
             h('th', null, 'Соперник'),
+            h('th', null, 'Режим'),
             h('th', null, 'Цвет'),
             h('th', null, 'Результат'),
             h('th', null, 'Причина'),
@@ -82,9 +83,11 @@ if (login === null || !/^[A-Za-z0-9_-]{3,16}$/.test(login)) {
       else if (game.result === game.color) result = 'Победа';
       else result = 'Поражение';
       const elo = game.elo_delta === null ? '—' : (game.elo_delta > 0 ? '+' : '') + String(game.elo_delta);
+      const modeText = (game.mode === 'classic') ? 'Обычные шахматы' : 'С депом';
       return h('tr', null,
         h('td', null, new Date(game.finished_at).toLocaleString('ru-RU')),
         h('td', null, h('a', { href: '/user.html?login=' + encodeURIComponent(game.opponent_login) }, game.opponent_login)),
+        h('td', null, modeText),
         h('td', null, game.color === 'white' ? 'Белые' : 'Чёрные'),
         h('td', null, result),
         h('td', null, END_REASON_RU[game.end_reason] ?? ''),
@@ -100,7 +103,7 @@ if (login === null || !/^[A-Za-z0-9_-]{3,16}$/.test(login)) {
       const page = await api('GET', '/users/' + encodeURIComponent(login) + '/games?' + params.toString());
       for (const game of page.items) gamesBody.appendChild(gameRow(game));
       if (page.items.length === 0 && gamesBody.children.length === 0) {
-        gamesBody.appendChild(h('tr', null, h('td', null, 'Партий ещё нет'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td')));
+        gamesBody.appendChild(h('tr', null, h('td', null, 'Партий ещё нет'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td')));
       }
       nextBefore = page.next_before;
       gamesMoreBtn.hidden = nextBefore === null;

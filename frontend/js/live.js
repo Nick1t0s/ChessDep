@@ -24,6 +24,13 @@ document.body.appendChild(main);
 let errored = false;
 
 function gameCard(g) {
+  const isClassic = g.mode === 'classic';
+  const modeText = isClassic ? 'Обычные шахматы' : 'С депом';
+  const metaText = modeText
+    + ' · ' + g.time_control
+    + ' · ход ' + (Math.floor(g.ply / 2) + 1)
+    + (isClassic ? '' : ' · депов ' + (g.deps_used ?? 0));
+
   return h('div', { class: 'card lv-card' },
     h('div', { class: 'lv-players' },
       h('b', null, g.white.login),
@@ -32,11 +39,7 @@ function gameCard(g) {
       h('b', null, g.black.login),
       h('span', { class: 'lv-elo' }, '(' + g.black.elo + ')'),
     ),
-    h('p', { class: 'lv-meta' },
-      g.time_control
-      + ' · ход ' + (Math.floor(g.ply / 2) + 1)
-      + ' · депов ' + g.deps_used,
-    ),
+    h('p', { class: 'lv-meta' }, metaText),
     h('a', { href: '/game.html?id=' + g.id, class: 'btn btn-gold btn-sm' }, 'Смотреть'),
   );
 }

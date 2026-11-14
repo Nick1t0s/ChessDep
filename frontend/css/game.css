@@ -391,8 +391,29 @@
 .promo-name { font-size: 10.5px; color: var(--muted); }
 
 .spectator-badge { padding: 6px 10px; border-radius: 10px; background: rgba(139,92,246,.15); color: var(--text); font-size: 13px; text-align: center; margin-bottom: 8px; }
+.game-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 14px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .05);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 6px;
+  align-self: center;
+}
 .view-banner { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--gold) 15%, transparent); font-size: 13px; margin-bottom: 8px; }
 .view-banner[hidden], .spectator-badge[hidden] { display: none; }
+
+.game-classic .p-deps,
+.game-classic .dep-panel,
+.game-classic .dep-hint,
+.game-classic .btn-dep {
+  display: none !important;
+}
 
 /* PNG-скины фигур (docs/contracts-skins.md) */
 .p-king .piece-img { display: block; width: 28px; height: 28px; }
