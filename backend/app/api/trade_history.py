@@ -19,9 +19,9 @@ UserDep = Annotated[User, Depends(current_user)]
 async def list_user_trades(
     user: UserDep,
     db: DbDep,
-    before_id: Annotated[int | None, Query()] = None,
+    before_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    item_def_id: Annotated[int | None, Query()] = None,
+    item_def_id: Annotated[int | None, Query(ge=1, le=2_147_483_647)] = None,
     direction: Annotated[Literal["all", "buy", "sell"], Query()] = "all",
 ) -> TradeHistoryPageOut:
     return await get_trade_history(

@@ -287,6 +287,10 @@ async def delete_collection(db: AsyncSession, admin: User, collection_id: int) -
     item_set = await db.get(ItemSet, collection.set_id)
     if item_set is None or item_set.status != "draft":
         raise SET_NOT_DRAFT
+    case_ids = select(Case.id).where(Case.collection_id == collection.id)
+    await db.execute(delete(DailyRewardPool).where(DailyRewardPool.case_id.in_(case_ids)))
+    await db.execute(delete(CaseDrop).where(CaseDrop.case_id.in_(case_ids)))
+    await db.execute(delete(Case).where(Case.collection_id == collection.id))
     def_ids = select(ItemDef.id).where(ItemDef.collection_id == collection.id)
     await db.execute(delete(CaseDrop).where(CaseDrop.item_def_id.in_(def_ids)))
     await db.execute(delete(ItemDef).where(ItemDef.collection_id == collection.id))

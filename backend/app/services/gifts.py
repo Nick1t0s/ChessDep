@@ -5,6 +5,7 @@ from app.core.errors import AppError
 from app.models import InventoryItem, ItemTransfer, User
 from app.schemas.gifts import GiftOut, GiftsPage
 from app.schemas.market import ListingItemOut
+from app.services.economy import lock_user
 from app.services.items import (
     check_trade_hold,
     check_transferable,
@@ -36,6 +37,14 @@ async def send_gift(
 
     items = await lock_items(db, sender.id, [item_id])
     item = items[0]
+    # Блокируем обоих пользователей по возрастанию id (после InventoryItem).
+    locked_users: dict[int, User] = {}
+    for uid in sorted({sender.id, recipient.id}):
+        locked_users[uid] = await lock_user(db, uid)
+    if locked_users[sender.id].is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
+    if locked_users[recipient.id].is_banned:
+        raise _RECIPIENT_BANNED
     check_transferable(item)
     hold = int(await get_setting(db, "trade_hold_hours"))
     check_trade_hold(item, hold, now)

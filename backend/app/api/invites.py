@@ -4,7 +4,7 @@ from typing import Annotated
 
 import app.core.clock as clock
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,7 +35,7 @@ _INVITE_TTL = timedelta(minutes=10)
 class SendInviteIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    friend_id: int
+    friend_id: int = Field(ge=1, le=9_223_372_036_854_775_807)
 
 
 @router.post("/invites")
@@ -58,7 +58,12 @@ async def create_invite(body: TimeControlIn, user: UserDep, db: DbDep) -> dict:
         expires_at=now + _INVITE_TTL,
     )
     db.add(invite)
-    return {"code": code, "expires_at": invite.expires_at, "mode": invite.mode}
+    return {
+        "code": code,
+        "expires_at": invite.expires_at,
+        "mode": invite.mode,
+        "time_control": invite.time_control,
+    }
 
 
 @router.post("/invites/{code}/send")
@@ -120,6 +125,15 @@ async def send_invite(
             now=now,
             data={"actor_id": user.id, "invite_code": invite.code, "mode": invite.mode},
         )
+    else:
+        existing = await db.scalar(
+            select(InviteDelivery).where(
+                InviteDelivery.code == invite.code,
+                InviteDelivery.recipient_id == recipient.id,
+            )
+        )
+        if existing is not None and existing.status == "declined":
+            raise AppError(400, "INVITE_DECLINED", "Игрок уже отклонил это приглашение")
 
     return {"status": "sent"}
 

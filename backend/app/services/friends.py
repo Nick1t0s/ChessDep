@@ -1,13 +1,13 @@
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.core.clock as clock
 from app.core.errors import AppError
 from app.core.ratelimit import hit
-from app.models.social import Friendship, UserBlock
+from app.models.social import Friendship, Notification, UserBlock
 from app.models.user import User
 from app.services.notifications import notify
 from app.services.social_settings import ensure_not_blocked
@@ -346,6 +346,20 @@ async def accept_friend_request(
     friendship.updated_at = now
     await db.flush()
 
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.user_id == current_user.id,
+            Notification.kind == "friend_request",
+            Notification.read.is_(False),
+            or_(
+                Notification.data["actor_id"].astext == str(requester_user_id),
+                Notification.data["friendship_id"].astext == str(friendship.id),
+            ),
+        )
+        .values(read=True)
+    )
+
     await notify(
         db,
         user_id=requester_user_id,
@@ -383,8 +397,29 @@ async def delete_friend_request(
     if friendship is None or friendship.status != "pending":
         raise _REQUEST_NOT_FOUND
 
+    recipient_id = (
+        friendship.user_high_id
+        if friendship.requester_id == friendship.user_low_id
+        else friendship.user_low_id
+    )
+    requester_id = friendship.requester_id
+    friendship_id = friendship.id
     await db.delete(friendship)
     await db.flush()
+
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.user_id == recipient_id,
+            Notification.kind == "friend_request",
+            Notification.read.is_(False),
+            or_(
+                Notification.data["actor_id"].astext == str(requester_id),
+                Notification.data["friendship_id"].astext == str(friendship_id),
+            ),
+        )
+        .values(read=True)
+    )
 
 
 async def remove_friend(

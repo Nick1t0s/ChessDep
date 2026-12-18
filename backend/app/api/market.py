@@ -111,4 +111,8 @@ async def my_listings(
 @router.get("/me/sales/unseen", response_model=SalesUnseenOut)
 async def sales_unseen(user: UserDep, db: DbDep) -> SalesUnseenOut:
     sales = await market_service.take_unseen_sales(db, user)
-    return SalesUnseenOut(sales=[SaleNoticeOut(**s) for s in sales], balance=user.balance)
+    balance = await db.scalar(select(User.balance).where(User.id == user.id))
+    return SalesUnseenOut(
+        sales=[SaleNoticeOut(**s) for s in sales],
+        balance=int(balance if balance is not None else user.balance),
+    )

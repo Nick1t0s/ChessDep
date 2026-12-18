@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, constr
+from pydantic import BaseModel, ConfigDict, Field, constr, field_validator
 
 from app.schemas.market import ListingItemOut
 
@@ -30,6 +30,13 @@ class GiftIn(BaseModel):
     item_id: int
     to_login: constr(min_length=1, max_length=64)  # type: ignore[valid-type]
     note: constr(max_length=140) | None = None  # type: ignore[misc]
+
+    @field_validator("to_login", "note")
+    @classmethod
+    def reject_nul(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("Строка содержит недопустимый символ")
+        return value
 
 
 class UnseenCountOut(BaseModel):

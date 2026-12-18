@@ -51,7 +51,7 @@ class _RarityWeights(RootModel[dict[str, Annotated[int, Field(ge=0, le=10_000_00
             raise ValueError("rarity_weights должен содержать ровно 6 ключей редкостей")
         if not any(value > 0 for value in self.root.values()):
             raise ValueError("Хотя бы один вес должен быть > 0")
-        return self
+        return self.root
 
 
 _RARITIES = ("common", "uncommon", "rare", "epic", "legendary", "mythic")

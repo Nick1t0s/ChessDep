@@ -1,11 +1,14 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user
 from app.db import get_db
 from app.models.user import User
+
+INT64_MAX = 9_223_372_036_854_775_807
 from app.schemas.social import (
     FriendRequestsOut,
     FriendRequestIn,
@@ -64,7 +67,7 @@ async def create_friend_request(
 
 @router.post("/friends/requests/{user_id}/accept", response_model=FriendStatusOut)
 async def accept_friend_request(
-    user_id: int,
+    user_id: Annotated[int, Path(ge=1, le=INT64_MAX)],
     user: UserDep,
     db: DbDep,
 ) -> FriendStatusOut:
@@ -74,7 +77,7 @@ async def accept_friend_request(
 
 @router.delete("/friends/requests/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_friend_request(
-    user_id: int,
+    user_id: Annotated[int, Path(ge=1, le=INT64_MAX)],
     user: UserDep,
     db: DbDep,
 ) -> Response:
@@ -84,7 +87,7 @@ async def delete_friend_request(
 
 @router.delete("/friends/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_friend(
-    user_id: int,
+    user_id: Annotated[int, Path(ge=1, le=INT64_MAX)],
     user: UserDep,
     db: DbDep,
 ) -> Response:
@@ -98,6 +101,8 @@ async def search_users(
     db: DbDep,
     q: Annotated[str, Query(min_length=2, max_length=64)],
 ) -> UserSearchListOut:
+    if "\x00" in q:
+        raise RequestValidationError([{"loc": ("query", "q"), "msg": "Недопустимый символ", "type": "value_error"}])
     users = await friends_service.search_users(db, user.id, q)
     items = [
         UserSearchOut(

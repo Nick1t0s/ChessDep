@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import AwareDatetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user
@@ -25,7 +26,7 @@ _GAME_NOT_FOUND = AppError(404, "GAME_NOT_FOUND", "Партия не найде�
 async def get_game_events(
     game_id: uuid.UUID,
     *,
-    after_seq: Annotated[int, Query(ge=0)] = 0,
+    after_seq: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
     user: UserDep,
     db: DbDep,
 ) -> GameEventsOut:
@@ -46,7 +47,7 @@ async def get_user_profile(login: str, user: UserDep, db: DbDep) -> ProfileOut:
 async def get_user_games(
     login: str,
     *,
-    before: datetime | None = None,
+    before: AwareDatetime | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     user: UserDep,
     db: DbDep,

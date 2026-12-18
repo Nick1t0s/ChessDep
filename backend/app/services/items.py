@@ -1,7 +1,8 @@
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -38,6 +39,7 @@ def item_def_out(d: ItemDef, item_set: ItemSet, collection: Collection | None) -
         asset=d.asset,
         set=SetRef(code=item_set.code, name=item_set.name),
         collection=None if collection is None else CollectionRef(code=collection.code, name=collection.name),
+        is_upgrade_target=d.is_upgrade_target,
     )
 
 
@@ -135,7 +137,7 @@ async def create_item(
     item = InventoryItem(
         user_id=user_id,
         item_def_id=def_id,
-        wear=get_rng().random(),
+        wear=min(get_rng().random(), 0.9999999),
         status="owned",
         source=source,
         source_ref=source_ref,
@@ -325,10 +327,11 @@ async def unequip_items(db: AsyncSession, item_ids: list[int]) -> None:
         return
     rows = (
         await db.execute(
-            select(Loadout.user_id, Loadout.slot).where(Loadout.inventory_item_id.in_(item_ids))
+            delete(Loadout)
+            .where(Loadout.inventory_item_id.in_(item_ids))
+            .returning(Loadout.user_id, Loadout.slot)
         )
     ).all()
-    await db.execute(delete(Loadout).where(Loadout.inventory_item_id.in_(item_ids)))
     for user_id, slot in rows:
         base_def_id = BASE_DEF_IDS[LOADOUT_SLOTS.index(slot)]
         base_id = await db.scalar(
@@ -344,5 +347,7 @@ async def unequip_items(db: AsyncSession, item_ids: list[int]) -> None:
         )
         if base_id is not None:
             await db.execute(
-                insert(Loadout).values(user_id=user_id, slot=slot, inventory_item_id=base_id)
+                pg_insert(Loadout)
+                .values(user_id=user_id, slot=slot, inventory_item_id=base_id)
+                .on_conflict_do_nothing()
             )

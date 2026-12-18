@@ -1,7 +1,7 @@
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Path, Response, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -64,7 +64,7 @@ async def decline_invite(
     "/notifications/{notification_id}/action", response_model=NotificationActionOut
 )
 async def process_notification_action(
-    notification_id: int,
+    notification_id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
     body: NotificationActionIn,
     user: UserDep,
     db: DbDep,

@@ -11,6 +11,8 @@ class ChatIn(BaseModel):
     @field_validator("body")
     @classmethod
     def strip_body(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Сообщение содержит недопустимый символ")
         body = value.strip()
         if not body or len(body) > 300:
             raise ValueError("Сообщение пустое или длиннее 300 символов")

@@ -1,6 +1,6 @@
 from typing import Literal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Case, ItemDef
@@ -79,10 +79,16 @@ async def get_trade_history(
     if item_def_id is not None:
         query = query.where(MarketListing.item_def_id == item_def_id)
 
-    if before_id is not None:
-        query = query.where(MarketListing.id < before_id)
+    sort_ts = func.coalesce(MarketListing.closed_at, MarketListing.created_at)
 
-    query = query.order_by(MarketListing.id.desc()).limit(limit + 1)
+    if before_id is not None:
+        ref_ts = await db.scalar(select(sort_ts).where(MarketListing.id == before_id))
+        if ref_ts is not None:
+            query = query.where(tuple_(sort_ts, MarketListing.id) < (ref_ts, before_id))
+        else:
+            query = query.where(MarketListing.id < before_id)
+
+    query = query.order_by(sort_ts.desc(), MarketListing.id.desc()).limit(limit + 1)
 
     res = (await db.execute(query)).all()
     has_more = len(res) > limit

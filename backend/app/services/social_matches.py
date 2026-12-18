@@ -15,7 +15,9 @@ from app.models import ActivePlayer, Game, Invite, User
 from app.models.social import Friendship, InviteDelivery, Notification
 from app.services.friends import _lock_user_pair, accept_friend_request, delete_friend_request
 from app.services.games import create_game, lock_game
+from app.services.items import ensure_loadout_complete
 from app.services.notifications import notify
+from app.services.settings import get_setting
 from app.services.social_settings import ensure_invitation_allowed, ensure_not_blocked
 
 _INVITE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -46,8 +48,10 @@ async def accept_invite_domain(
     if invite.target_user_id is not None and invite.target_user_id != user.id:
         raise AppError(403, "FORBIDDEN", "Этот инвайт предназначен другому игроку")
 
-    # Enforce creator not banned
-    creator = await db.get(User, invite.creator_id)
+    # Enforce creator not banned (populate_existing: может быть закеширован в notification_action_info)
+    creator = await db.scalar(
+        select(User).where(User.id == invite.creator_id).execution_options(populate_existing=True)
+    )
     if creator is None or creator.is_banned:
         raise AppError(403, "USER_BANNED", "Создатель инвайта заблокирован")
 
@@ -67,6 +71,7 @@ async def accept_invite_domain(
         select(InviteDelivery)
         .where(InviteDelivery.code == code, InviteDelivery.recipient_id == user.id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if delivery is not None and delivery.status == "declined":
         raise AppError(400, "INVITE_DECLINED", "Приглашение было отклонено")
@@ -120,6 +125,7 @@ async def decline_invite_domain(
         select(InviteDelivery)
         .where(InviteDelivery.code == code, InviteDelivery.recipient_id == user.id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if delivery is None:
         raise AppError(404, "INVITE_NOT_FOUND", "Приглашение не найдено")
@@ -157,24 +163,28 @@ async def create_rematch_domain(
 
     opponent_id = game.black_id if user.id == game.white_id else game.white_id
 
-    # 2. Check creator active status FIRST
+    # 2. Check creator active status, time control, and loadout
     active_creator = await db.get(ActivePlayer, user.id)
     if active_creator is not None:
         raise AppError(409, "ALREADY_IN_GAME", "У вас уже есть активная партия")
+    time_controls = await get_setting(db, "time_controls")
+    if game.time_control not in time_controls:
+        raise AppError(400, "INVALID_TIME_CONTROL", "Недопустимый контроль времени")
+    await ensure_loadout_complete(db, user.id)
 
-    # 3. Check opponent availability and active status FIRST
+    # 3. Check opponent availability, policy, contact block, and DND BEFORE active status (avoid privacy oracle)
     opponent = await db.get(User, opponent_id)
     if opponent is None or opponent.is_banned:
         raise AppError(403, "USER_BANNED", "Соперник недоступен")
+
+    await ensure_invitation_allowed(db, user.id, opponent_id, require_friendship=False)
+    await hit(f"rl:rematch:{user.id}", 10, 60)
 
     active_opp = await db.get(ActivePlayer, opponent_id)
     if active_opp is not None:
         raise AppError(409, "ALREADY_IN_GAME", "Соперник уже в активной партии")
 
-    # 4. Check policy, contact block, and DND FIRST
-    await ensure_invitation_allowed(db, user.id, opponent_id, require_friendship=False)
-
-    # 5. Check idempotent repeated live request (exclude declined delivery)
+    # 4. Check idempotent repeated live request (exclude declined delivery)
     live_invites = (
         await db.scalars(
             select(Invite)
@@ -198,10 +208,7 @@ async def create_rematch_domain(
         if deliv is not None and deliv.status == "pending":
             return {"code": live.code, "expires_at": live.expires_at, "status": "sent"}
 
-    # 6. Rate limit for creating a new request
-    await hit(f"rl:rematch:{user.id}", 10, 60)
-
-    # 7. Create targeted private invite
+    # 5. Create targeted private invite
     code = "".join(secrets.choice(_INVITE_ALPHABET) for _ in range(10))
     invite = Invite(
         code=code,
@@ -367,7 +374,7 @@ async def notification_action_info(
             return {"action_state": "unavailable", "allowed_actions": [], "game_id": None}
 
         if await db.get(ActivePlayer, invite.creator_id) or await db.get(ActivePlayer, user_id):
-            return {"action_state": "unavailable", "allowed_actions": [], "game_id": None}
+            return {"action_state": "pending", "allowed_actions": ["decline"], "game_id": None}
 
         return {
             "action_state": "pending",

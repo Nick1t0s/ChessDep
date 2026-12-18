@@ -4,6 +4,7 @@ import io
 import re
 
 from PIL import Image
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -63,11 +64,13 @@ async def store_image(db: AsyncSession, admin: User, kind: str, data: bytes) -> 
     """normalize_png → sha256 → вставить, если нет; аудит skin_image.upload."""
     png = normalize_png(kind, data)
     image_id = hashlib.sha256(png).hexdigest()
+    await db.execute(
+        pg_insert(SkinImage)
+        .values(id=image_id, kind=kind, data=png)
+        .on_conflict_do_nothing(index_elements=["id"])
+    )
     image = await db.get(SkinImage, image_id)
-    if image is None:
-        image = SkinImage(id=image_id, kind=kind, data=png)
-        db.add(image)
-        await db.flush()
+    assert image is not None
     db.add(
         AdminAudit(
             admin_id=admin.id,

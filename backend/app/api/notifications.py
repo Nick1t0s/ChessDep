@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user
@@ -24,7 +24,7 @@ UserDep = Annotated[User, Depends(current_user)]
 async def get_notifications(
     user: UserDep,
     db: DbDep,
-    before_id: Annotated[int | None, Query()] = None,
+    before_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> NotificationsPageOut:
     items, next_cursor, unread_count = await notifications_service.list_notifications(
@@ -71,7 +71,7 @@ async def get_unread_count(
 
 @router.post("/notifications/{id}/read", status_code=status.HTTP_204_NO_CONTENT)
 async def mark_notification_read(
-    id: int,
+    id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
     user: UserDep,
     db: DbDep,
 ) -> Response:

@@ -41,6 +41,10 @@ def auto_weights(
         weight = base * 1000 // count
         if weight > 0:
             share[rarity] = weight
+    max_w = max(share.values(), default=0)
+    if max_w > 2_147_483_647:
+        for r in list(share):
+            share[r] = max(1, (share[r] * 2_147_483_647) // max_w)
     weights: dict[int, int] = {}
     for d in item_defs:
         if d.rarity in share:

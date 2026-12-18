@@ -1,10 +1,13 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, conlist, constr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, conlist, constr
 from pydantic import model_validator
 
 from app.chess_engine import format_chance
+
+INT32_MAX = 2_147_483_647
+INT32_MIN = -2_147_483_648
 
 Rarity = Literal["common", "uncommon", "rare", "epic", "legendary", "mythic"]
 PieceType = Literal["P", "N", "B", "R", "Q", "K"]
@@ -94,6 +97,7 @@ class ItemDefOut(BaseModel):
     asset: SkinAsset
     set: SetRef
     collection: CollectionRef | None
+    is_upgrade_target: bool = True
 
 
 class SkinImageOut(BaseModel):
@@ -327,6 +331,13 @@ class CollectionPatchIn(BaseModel):
     name: NameStr | None = None
     description: DescriptionStr | None = None
 
+    @model_validator(mode="after")
+    def reject_null_required(self) -> "CollectionPatchIn":
+        for field in ("name", "description"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"Поле {field} не может быть null")
+        return self
+
 
 class BoardCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -348,6 +359,13 @@ class ItemDefPatchIn(BaseModel):
     asset: SkinAsset | None = None
     is_upgrade_target: bool | None = None
 
+    @model_validator(mode="after")
+    def reject_null_required(self) -> "ItemDefPatchIn":
+        for field in ("name", "rarity", "value", "asset", "is_upgrade_target"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"Поле {field} не может быть null")
+        return self
+
 
 class SetCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -363,6 +381,13 @@ class SetPatchIn(BaseModel):
     name: NameStr | None = None
     description: DescriptionStr | None = None
 
+    @model_validator(mode="after")
+    def reject_null_required(self) -> "SetPatchIn":
+        for field in ("name", "description"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"Поле {field} не может быть null")
+        return self
+
 
 class CaseCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -370,13 +395,13 @@ class CaseCreateIn(BaseModel):
     code: SlugCode
     name: NameStr
     price: int = Field(ge=1, le=10_000_000)
-    sort: int = 0
+    sort: int = Field(default=0, ge=INT32_MIN, le=INT32_MAX)
     kind: CaseKind
     set_id: int | None = None
     collection_id: int | None = None
-    stock_limit: int | None = Field(default=None, ge=1)
-    sale_starts_at: datetime | None = None
-    sale_ends_at: datetime | None = None
+    stock_limit: int | None = Field(default=None, ge=1, le=INT32_MAX)
+    sale_starts_at: AwareDatetime | None = None
+    sale_ends_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def check_refs_and_window(self) -> "CaseCreateIn":
@@ -402,17 +427,24 @@ class CasePatchIn(BaseModel):
 
     name: NameStr | None = None
     price: int | None = Field(default=None, ge=1, le=10_000_000)
-    sort: int | None = None
-    stock_limit: int | None = Field(default=None, ge=1)
-    sale_starts_at: datetime | None = None
-    sale_ends_at: datetime | None = None
+    sort: int | None = Field(default=None, ge=INT32_MIN, le=INT32_MAX)
+    stock_limit: int | None = Field(default=None, ge=1, le=INT32_MAX)
+    sale_starts_at: AwareDatetime | None = None
+    sale_ends_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def reject_null_required(self) -> "CasePatchIn":
+        for field in ("name", "price", "sort"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"Поле {field} не может быть null")
+        return self
 
 
 class DropIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     item_def_id: int
-    weight: int = Field(ge=1)
+    weight: int = Field(ge=1, le=INT32_MAX)
 
 
 class DropsIn(RootModel[list[DropIn]]):
@@ -443,7 +475,7 @@ class DailyPoolEntryIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     case_id: int
-    weight: int = Field(ge=1)
+    weight: int = Field(ge=1, le=INT32_MAX)
 
 
 class DailyPoolIn(RootModel[list[DailyPoolEntryIn]]):

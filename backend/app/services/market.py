@@ -63,9 +63,12 @@ async def load_listing_def(db: AsyncSession, def_id: int) -> tuple[ItemDef, Item
 
 
 async def create_listing(db: AsyncSession, user: User, item_id: int, price: int, now) -> MarketListing:
-    # 1. Предмет владельца.
+    # 1. Предмет владельца, затем продавец (порядок блокировок: предметы → пользователи).
     items = await lock_items(db, user.id, [item_id])
     item = items[0]
+    seller = await lock_user(db, user.id)
+    if seller.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
     check_transferable(item)
     # 2. Trade hold.
     hold = int(await get_setting(db, "trade_hold_hours"))
@@ -199,8 +202,15 @@ def _apply_filters(
 ):
     base = (
         query.outerjoin(ItemDef, ItemDef.id == MarketListing.item_def_id)
-        .outerjoin(Collection, Collection.id == ItemDef.collection_id)
-        .outerjoin(ItemSet, ItemSet.id == ItemDef.set_id)
+        .outerjoin(Case, Case.id == MarketListing.case_id)
+        .outerjoin(
+            Collection,
+            Collection.id == func.coalesce(ItemDef.collection_id, Case.collection_id),
+        )
+        .outerjoin(
+            ItemSet,
+            ItemSet.id == func.coalesce(ItemDef.set_id, Case.set_id),
+        )
     )
     if kind == "case":
         base = base.where(MarketListing.case_id.is_not(None))

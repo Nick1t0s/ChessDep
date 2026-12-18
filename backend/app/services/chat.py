@@ -1,15 +1,17 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.db import after_commit
 from app.models import Game, GameMessage, User
+from app.models.social import UserBlock
 from app.schemas.chat import ChatMessageOut, ChatPageOut
 from app.services import pubsub
 
 _GAME_NOT_FOUND = AppError(404, "GAME_NOT_FOUND", "Партия не найдена")
+_CONTACT_BLOCKED = AppError(403, "CONTACT_BLOCKED", "Чат недоступен из-за блокировки")
 
 
 def role_of(game: Game, user_id: int) -> str:
@@ -36,6 +38,18 @@ async def post_message(
     game = await db.get(Game, game_id)
     if game is None:
         raise _GAME_NOT_FOUND
+    other_ids = [uid for uid in (game.white_id, game.black_id) if uid != user.id]
+    if other_ids:
+        blocked = await db.scalar(
+            select(UserBlock.id).where(
+                or_(
+                    and_(UserBlock.blocker_id == user.id, UserBlock.blocked_id.in_(other_ids)),
+                    and_(UserBlock.blocker_id.in_(other_ids), UserBlock.blocked_id == user.id),
+                )
+            )
+        )
+        if blocked is not None:
+            raise _CONTACT_BLOCKED
     message = GameMessage(game_id=game_id, user_id=user.id, body=body)
     db.add(message)
     await db.flush()
@@ -54,12 +68,23 @@ async def post_message(
 
 
 async def list_messages(
-    db: AsyncSession, game_id: uuid.UUID, before_id: int | None, limit: int
+    db: AsyncSession,
+    game_id: uuid.UUID,
+    before_id: int | None,
+    limit: int,
+    viewer_id: int | None = None,
 ) -> ChatPageOut:
     game = await db.get(Game, game_id)
     if game is None:
         raise _GAME_NOT_FOUND
     query = select(GameMessage).where(GameMessage.game_id == game_id)
+    if viewer_id is not None:
+        blocked_by_me = select(UserBlock.blocked_id).where(UserBlock.blocker_id == viewer_id)
+        blocked_me = select(UserBlock.blocker_id).where(UserBlock.blocked_id == viewer_id)
+        query = query.where(
+            GameMessage.user_id.notin_(blocked_by_me),
+            GameMessage.user_id.notin_(blocked_me),
+        )
     if before_id is not None:
         query = query.where(GameMessage.id < before_id)
     query = query.order_by(GameMessage.id.desc()).limit(limit)

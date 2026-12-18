@@ -211,8 +211,8 @@ async def list_rolls(
     admin: AdminDep,
     db: DbDep,
     user_id: int | None = None,
-    kind: Literal["dep", "case_open", "upgrade"] | None = None,
-    before_id: int | None = None,
+    kind: Literal["dep", "case_open", "upgrade", "daily_reward"] | None = None,
+    before_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict:
     query = select(Roll).order_by(Roll.id.desc())

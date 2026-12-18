@@ -31,7 +31,7 @@ async def my_gifts(
     user: UserDep,
     db: DbDep,
     direction: Literal["in", "out"] = "in",
-    before_id: int | None = None,
+    before_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> GiftsPage:
     return await gifts_service.list_gifts(db, user, direction, before_id, limit)

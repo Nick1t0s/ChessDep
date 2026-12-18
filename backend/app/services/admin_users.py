@@ -73,7 +73,11 @@ async def ban_user(db: AsyncSession, admin: User, user_id: int, reason: str, now
         ).all()
     )
     for listing_id in listing_ids:
-        await market_service.cancel_listing(db, user, listing_id, now, by_admin=admin)
+        try:
+            await market_service.cancel_listing(db, user, listing_id, now, by_admin=admin)
+        except AppError as exc:
+            if exc.code not in ("LISTING_NOT_ACTIVE", "LISTING_NOT_FOUND"):
+                raise
 
     # 3. Активная партия: games затем пользователи внутри forfeit/finish_game.
     game_id = await db.scalar(select(ActivePlayer.game_id).where(ActivePlayer.user_id == user_id))
@@ -84,6 +88,10 @@ async def ban_user(db: AsyncSession, admin: User, user_id: int, reason: str, now
 
     # 4. Пользователь (users — последняя сущность по порядку блокировок).
     banned = await lock_user(db, user_id)
+    if banned.role == "admin":
+        raise _CANNOT_BAN_ADMIN
+    if banned.is_banned:
+        return banned
     banned.is_banned = True
     await revoke_all(db, user_id)
 

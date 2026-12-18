@@ -39,6 +39,13 @@ class UserSearchListOut(BaseModel):
 class FriendRequestIn(BaseModel):
     login: str = Field(min_length=1, max_length=64)
 
+    @field_validator("login")
+    @classmethod
+    def reject_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Логин содержит недопустимый символ")
+        return value
+
 
 class FriendStatusOut(BaseModel):
     status: Literal["pending", "accepted"]
@@ -116,6 +123,13 @@ class PresenceOut(BaseModel):
 
 class BlockUserIn(BaseModel):
     login: str = Field(min_length=1, max_length=64)
+
+    @field_validator("login")
+    @classmethod
+    def reject_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Логин содержит недопустимый символ")
+        return value
 
 
 class BlockedUserOut(BaseModel):

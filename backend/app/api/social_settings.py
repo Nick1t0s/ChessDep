@@ -1,9 +1,10 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Path, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user
+from app.core.errors import AppError
 from app.db import get_db
 from app.models.user import User
 from app.schemas.social import (
@@ -85,7 +86,7 @@ async def create_block(
 
 @router.delete("/me/blocks/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_block(
-    user_id: int,
+    user_id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
     user: UserDep,
     db: DbDep,
 ) -> Response:
@@ -99,5 +100,7 @@ async def get_user_social(
     user: UserDep,
     db: DbDep,
 ) -> UserSocialOut:
+    if "\x00" in login:
+        raise AppError(404, "USER_NOT_FOUND", "Пользователь не найден")
     profile = await social_settings_service.get_user_social_profile(db, user, login)
     return UserSocialOut(**profile)
