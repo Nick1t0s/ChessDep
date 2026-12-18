@@ -99,7 +99,10 @@ async function loadFeed() {
     if (seq !== feedSeq) return;
     total = out.total;
     const pages = Math.max(1, Math.ceil(total / 20));
-    if (page > pages) page = pages;
+    if (page > pages) {
+      page = pages;
+      return loadFeed();
+    }
     totalLine.textContent = 'Найдено: ' + String(total);
     clear(feedGrid);
     for (const l of out.items) {

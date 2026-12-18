@@ -14,6 +14,7 @@ document.body.appendChild(main);
 const params = new URLSearchParams(location.search);
 const caseParam = params.get('case');
 const defParam = params.get('def');
+let buyBusy = false;
 
 if (caseParam !== null && /^\d+$/.test(caseParam)) {
   await loadPage('cases/' + caseParam);
@@ -117,8 +118,6 @@ function salesTable(sales) {
     tbody,
   );
 }
-
-let buyBusy = false;
 
 async function buyListing(l, btn) {
   if (buyBusy || (btn && btn.disabled)) return;

@@ -120,6 +120,8 @@ let searchTc = '';
 let searchMode = 'dep';
 let searchStartedAt = 0;
 let searchTimer = null;
+let searchSeq = 0;
+let pollInFlight = false;
 
 let friendPoll = null;
 let inviteCountdown = null;
@@ -139,7 +141,7 @@ function updateLobbyControlsState() {
   modeSelect.disabled = isBusy;
   modeCard.hidden = hasActiveGame;
 
-  tcRow.hidden = hasActiveGame || searching();
+  tcRow.hidden = hasActiveGame || searching() || isCancellingSearch;
   for (const btn of onlineTcButtons) {
     btn.disabled = isBusy;
   }
@@ -167,9 +169,6 @@ if (activeGame?.game_id) {
 }
 
 // ---------- 2. играть онлайн ----------
-let searchSeq = 0;
-let pollInFlight = false;
-
 function stopSearch(pollCancelToast) {
   searchSeq += 1;
   if (searchTimer === null) return;

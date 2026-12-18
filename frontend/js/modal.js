@@ -53,17 +53,31 @@ export function openModal({ title, titleAnim = 'pop', body, actions, dismissible
       actionButtons.push(btn);
       btn.addEventListener('click', async () => {
         if (busy || active !== session) return;
+        const raw = action.onClick ? action.onClick() : undefined;
+        const isPromise = raw !== null
+          && (typeof raw === 'object' || typeof raw === 'function')
+          && typeof raw.then === 'function';
+        if (!isPromise) {
+          if (active === session && raw !== false) {
+            session.settled = true;
+            close();
+          }
+          return;
+        }
         busy = true;
+        const prevDisabled = actionButtons.map((b) => b.disabled);
         for (const b of actionButtons) b.disabled = true;
         try {
-          const proceed = action.onClick ? await action.onClick() : undefined;
+          const proceed = await raw;
           if (active === session && proceed !== false) {
             session.settled = true;
             close();
           }
         } finally {
           busy = false;
-          for (const b of actionButtons) b.disabled = false;
+          for (let i = 0; i < actionButtons.length; i++) {
+            actionButtons[i].disabled = prevDisabled[i];
+          }
         }
       });
       row.appendChild(btn);

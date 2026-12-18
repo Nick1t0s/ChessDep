@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.sessions import revoke_all
-from app.db import after_commit
+from app.db import SessionLocal, after_commit
 from app.models import (
     ActivePlayer,
     AdminAudit,
@@ -52,17 +52,38 @@ async def get_setting_current(db: AsyncSession, key: str) -> Any:
 
 
 async def ban_user(db: AsyncSession, admin: User, user_id: int, reason: str, now: datetime) -> User:
-    user = await db.get(User, user_id)
-    if user is None:
-        raise _USER_NOT_FOUND
-    if user.id == admin.id:
-        raise _CANNOT_BAN_SELF
-    if user.role == "admin":
-        raise _CANNOT_BAN_ADMIN
-    if user.is_banned:
-        return user
+    # Фаза 1 (отдельная короткая транзакция): фиксируем is_banned=True и отзываем сессии ДО
+    # отмены лотов/партий, чтобы конкурентные create_game/create_listing видели бан.
+    async with SessionLocal() as ban_db:
+        async with ban_db.begin():
+            target = await ban_db.get(User, user_id)
+            if target is None:
+                raise _USER_NOT_FOUND
+            if target.id == admin.id:
+                raise _CANNOT_BAN_SELF
+            if target.role == "admin":
+                raise _CANNOT_BAN_ADMIN
+            banned = await lock_user(ban_db, user_id)
+            if banned.role == "admin":
+                raise _CANNOT_BAN_ADMIN
+            if banned.is_banned:
+                fresh = await db.scalar(
+                    select(User)
+                    .where(User.id == user_id)
+                    .execution_options(populate_existing=True)
+                )
+                assert fresh is not None
+                return fresh
+            banned.is_banned = True
+            await revoke_all(ban_db, user_id)
+            audit(ban_db, admin, "user.ban", f"user:{user_id}", {"reason": reason})
 
-    # 2. Активные лоты по возрастанию id: лот → предмет на каждый.
+    # Фаза 2 (в транзакции запроса, стандартный порядок блокировок: лоты -> партии -> пользователи).
+    user = await db.scalar(
+        select(User).where(User.id == user_id).execution_options(populate_existing=True)
+    )
+    assert user is not None
+
     listing_ids = list(
         (
             await db.scalars(
@@ -79,31 +100,22 @@ async def ban_user(db: AsyncSession, admin: User, user_id: int, reason: str, now
             if exc.code not in ("LISTING_NOT_ACTIVE", "LISTING_NOT_FOUND"):
                 raise
 
-    # 3. Активная партия: games затем пользователи внутри forfeit/finish_game.
     game_id = await db.scalar(select(ActivePlayer.game_id).where(ActivePlayer.user_id == user_id))
     if game_id is not None:
         game = await games_service.lock_game(db, game_id)
         color = games_service.color_of(game, user_id)
         await games_service.forfeit(db, game, color, now)
 
-    # 4. Пользователь (users — последняя сущность по порядку блокировок).
-    banned = await lock_user(db, user_id)
-    if banned.role == "admin":
-        raise _CANNOT_BAN_ADMIN
-    if banned.is_banned:
-        return banned
-    banned.is_banned = True
-    await revoke_all(db, user_id)
-
-    # 5. Очередь матчмейкинга — только после коммита (Redis).
     async def _dequeue() -> None:
-        await matchmaking.dequeue(banned)
+        await matchmaking.dequeue(user)
 
     after_commit(db, _dequeue)
 
-    # 6. Аудит.
-    audit(db, admin, "user.ban", f"user:{user_id}", {"reason": reason})
-    return banned
+    fresh = await db.scalar(
+        select(User).where(User.id == user_id).execution_options(populate_existing=True)
+    )
+    assert fresh is not None
+    return fresh
 
 
 async def unban_user(db: AsyncSession, admin: User, user_id: int, now: datetime) -> User:

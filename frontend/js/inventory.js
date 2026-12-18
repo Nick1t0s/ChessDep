@@ -52,6 +52,7 @@ main.append(
 );
 
 let sort = 'rarity';
+let itemsSeq = 0;
 
 await loadAll();
 
@@ -112,8 +113,6 @@ async function unequip(slot, btn) {
     if (btn) btn.disabled = false;
   }
 }
-
-let itemsSeq = 0;
 
 async function loadItems() {
   const seq = ++itemsSeq;

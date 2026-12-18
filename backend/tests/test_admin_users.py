@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 from sqlalchemy import select
@@ -5,6 +6,7 @@ from sqlalchemy import select
 from app.core.security import hash_password
 from app.db import SessionLocal
 from app.models import (
+    ActivePlayer,
     AdminAudit,
     Game,
     InventoryItem,
@@ -362,3 +364,23 @@ async def test_admin_rarity_weights_and_daily_reward_rolls(admin) -> None:
     resp_rolls = await admin.get("/api/v1/admin/rolls?kind=daily_reward")
     assert resp_rolls.status_code == 200, resp_rolls.text
     assert resp_rolls.json()["items"] == []
+
+
+async def test_ban_concurrent_with_create_game_leaves_no_active_game(alice, bob, admin) -> None:
+    bob_id = await _user_id("bob")
+    inv = await alice.post("/api/v1/invites", json={"time_control": "3+2"})
+    assert inv.status_code == 200
+    code = inv.json()["code"]
+
+    ban_resp, accept_resp = await asyncio.gather(
+        admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "race"}),
+        bob.post(f"/api/v1/invites/{code}/accept"),
+    )
+    assert ban_resp.status_code == 200, ban_resp.text
+    assert accept_resp.status_code in (200, 403), accept_resp.text
+
+    async with SessionLocal() as db:
+        bob_user = await db.get(User, bob_id)
+        active = await db.get(ActivePlayer, bob_id)
+    assert bob_user is not None and bob_user.is_banned is True
+    assert active is None

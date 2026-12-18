@@ -647,3 +647,23 @@ async def test_dep_event_records_post_think_clocks(alice, bob, rng, frozen) -> N
             )
         ).one()
     assert ev.white_ms == resp.json()["state"]["clocks"]["white_ms"]
+
+
+async def test_black_afk_after_white_turn1_dep_aborts_without_elo_loss(alice, bob, rng, frozen) -> None:
+    import app.core.clock as clock
+    from app.worker import tick_clocks
+
+    game_id = await start_game(alice, bob, rng)
+    rng.values = [0.0]
+    assert (await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})).status_code == 200
+    assert (await alice.post(f"/api/v1/games/{game_id}/move", json={"uci": "e2e4"})).status_code == 200
+
+    # Чёрные (black_deps == 0) не делают ни хода, ни депа до abort_deadline -> аннулирование без потери Elo.
+    frozen.advance(35)
+    await tick_clocks(clock.now())
+    state = (await alice.get(f"/api/v1/games/{game_id}")).json()
+    assert state["status"] == "aborted"
+    assert state["end_reason"] == "abort_no_first_move"
+    assert state["result"] is None
+    assert (await alice.get("/api/v1/me")).json()["elo"] == 1200
+    assert (await bob.get("/api/v1/me")).json()["elo"] == 1200

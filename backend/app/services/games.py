@@ -521,7 +521,9 @@ async def do_abort(
 async def check_timeout(db: AsyncSession, game: Game, now: datetime) -> bool:
     if game.status != "active" or not is_expired(game, now):
         return False
-    if not game.clock_running and game.white_deps == 0 and game.black_deps == 0:
+    turn = turn_color(game)
+    turn_deps = game.white_deps if turn == "white" else game.black_deps
+    if not game.clock_running and turn_deps == 0:
         # Истёк abort_deadline: аннулирование.
         game_over = await finish_game(db, game, None, "abort_no_first_move", now, aborted=True)
         bump(game)

@@ -21,6 +21,8 @@ const GROUPS = [
   ['Особые', 'custom'],
 ];
 
+let buying = false;
+
 await loadShop();
 
 async function loadShop() {
@@ -95,8 +97,6 @@ async function showContents(c, buyBtn) {
   openModal({ title: d.name, titleAnim: 'none', body: grid, actions });
 }
 
-let buying = false;
-
 async function buyCase(id, btn) {
   if (buying || (btn && btn.disabled)) return;
   buying = true;
@@ -106,7 +106,9 @@ async function buyCase(id, btn) {
     toast('Кейс в инвентаре', 'success');
     const fresh = await api('GET', '/me');
     setBalance(fresh.balance);
-    await loadShop();
+    let buying = false;
+
+await loadShop();
   } catch (e) {
     toast(e.message, 'error');
     if (btn) btn.disabled = false;
