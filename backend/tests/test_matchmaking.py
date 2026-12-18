@@ -497,3 +497,145 @@ async def test_delayed_match_cleanup_does_not_cancel_new_search_after_abort(
 
     assert await redis_client.get(_user_key(bob_id)) is None
     assert await redis_client.get(_ticket_key(bob_id)) is None
+
+
+async def test_pop_live_ticket_is_atomic_and_sets_claim(alice, bob, carol, monkeypatch) -> None:
+    await _queue_both(alice, bob)
+    carol_resp = await carol.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+    assert carol_resp.status_code == 202, carol_resp.text
+    alice_id, bob_id = await _user_id("alice"), await _user_id("bob")
+    carol_id = await _user_id("carol")
+
+    async def forbid_lpop(*args, **kwargs):
+        raise AssertionError("redis_client.lpop не должен вызываться напрямую")
+
+    monkeypatch.setattr(redis_client, "lpop", forbid_lpop)
+
+    orig_pop = matchmaking._pop_live_ticket
+    done = False
+
+    async def pop_and_restart_bob(*args, **kwargs):
+        nonlocal done
+        res = await orig_pop(*args, **kwargs)
+        if res is not None:
+            uid, ticket = res
+            assert ticket is not None
+            if uid == str(bob_id) and not done:
+                done = True
+                assert await redis_client.get(matchmaking._claim_key(bob_id)) == ticket
+                assert (await bob.delete("/api/v1/matchmaking/queue")).status_code == 204
+                assert (
+                    await bob.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+                ).status_code == 202
+        return res
+
+    monkeypatch.setattr(matchmaking, "_pop_live_ticket", pop_and_restart_bob)
+
+    await matchmaking.tick(clock_module.now())
+
+    alice_game = (await alice.get("/api/v1/me/active-game")).json()["game_id"]
+    carol_game = (await carol.get("/api/v1/me/active-game")).json()["game_id"]
+    bob_game = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+    assert done
+    assert alice_game is not None and alice_game == carol_game
+    assert bob_game is None
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(bob_id)]
+    assert await redis_client.get(matchmaking._claim_key(alice_id)) is None
+    assert await redis_client.get(matchmaking._claim_key(carol_id)) is None
+
+
+async def test_poll_after_abort_does_not_lose_new_search(alice, bob, monkeypatch) -> None:
+    await _queue_both(alice, bob)
+    bob_id = await _user_id("bob")
+    orig_after_commit = matchmaking.run_after_commit
+
+    async def pause(db):
+        await orig_after_commit(db)
+        gid = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+        assert gid is not None
+        assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
+        poll = (await bob.get("/api/v1/matchmaking/status")).json()
+        assert poll["status"] == "queued"
+        assert (
+            await bob.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+        ).status_code == 202
+
+    monkeypatch.setattr(matchmaking, "run_after_commit", pause)
+    await matchmaking.tick(clock_module.now())
+
+    status = (await bob.get("/api/v1/matchmaking/status")).json()
+    assert status == {
+        "status": "queued",
+        "time_control": "3+2",
+        "game_id": None,
+        "mode": "dep",
+    }
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(bob_id)]
+
+
+async def test_restart_before_requeue_preserves_fifo(alice, bob, carol, monkeypatch) -> None:
+    _, bob_id = await _queue_both(alice, bob)
+    for key in (_user_key(bob_id), _ticket_key(bob_id)):
+        await redis_client.pexpire(key, 10)
+    await asyncio.sleep(0.05)
+    assert not await redis_client.exists(_user_key(bob_id), _ticket_key(bob_id))
+
+    orig_requeue = matchmaking._requeue_front
+    done = False
+
+    async def pause(*args):
+        nonlocal done
+        if not done:
+            done = True
+            assert (await alice.delete("/api/v1/matchmaking/queue")).status_code == 204
+            for c in (bob, carol, alice):
+                resp = await c.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+                assert resp.status_code == 202, resp.text
+        return await orig_requeue(*args)
+
+    monkeypatch.setattr(matchmaking, "_requeue_front", pause)
+    await matchmaking.tick(clock_module.now())
+    await matchmaking.tick(clock_module.now())
+
+    alice_game = (await alice.get("/api/v1/me/active-game")).json()["game_id"]
+    bob_game = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+    carol_game = (await carol.get("/api/v1/me/active-game")).json()["game_id"]
+    assert done
+    assert bob_game is not None and bob_game == carol_game
+    assert alice_game is None
+
+
+async def test_poll_before_game_and_abort_preserves_new_search(alice, bob, monkeypatch) -> None:
+    await _queue_both(alice, bob)
+    bob_id = await _user_id("bob")
+    orig_match = matchmaking._match_pair
+    orig_after_commit = matchmaking.run_after_commit
+
+    async def before_match(*args, **kwargs):
+        poll = (await bob.get("/api/v1/matchmaking/status")).json()
+        assert poll["status"] == "queued"
+        # Poll не должен возвращать в список заявку в состоянии matching (mm:claim).
+        assert await redis_client.lpos(_queue_key("3+2"), str(bob_id)) is None
+        return await orig_match(*args, **kwargs)
+
+    async def abort_and_rejoin(db):
+        await orig_after_commit(db)
+        gid = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+        assert gid is not None
+        assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
+        assert (
+            await bob.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+        ).status_code == 202
+
+    monkeypatch.setattr(matchmaking, "_match_pair", before_match)
+    monkeypatch.setattr(matchmaking, "run_after_commit", abort_and_rejoin)
+    await matchmaking.tick(clock_module.now())
+
+    status = (await bob.get("/api/v1/matchmaking/status")).json()
+    assert status == {
+        "status": "queued",
+        "time_control": "3+2",
+        "game_id": None,
+        "mode": "dep",
+    }
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(bob_id)]

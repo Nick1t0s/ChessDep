@@ -18,37 +18,161 @@ from app.services.settings import get_setting
 logger = logging.getLogger("app.matchmaking")
 
 _QUEUE_TTL_S = 10
+_CLAIM_TTL_S = 5
 _UNSET = object()
 
 _INVALID_TIME_CONTROL = AppError(400, "INVALID_TIME_CONTROL", "Недопустимый контроль времени")
 
-_SET_TICKET_LUA = """
-redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[3]))
-redis.call('SET', KEYS[2], ARGV[2], 'EX', tonumber(ARGV[3]))
-return 1
+_QUEUE_KEY_HELPER_LUA = """
+local function queue_key_from_val(val)
+    if string.sub(val, 1, 8) == 'classic:' then
+        return 'mm:queue:classic:' .. string.sub(val, 9)
+    end
+    return 'mm:queue:' .. val
+end
+local function ticket_is_claimed(ticket, claim)
+    if not claim then
+        return false
+    end
+    if ticket then
+        return claim == ticket
+    end
+    return claim == '__LEGACY__'
+end
 """
 
-_RENEW_TICKET_LUA = """
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+_ENQUEUE_LUA = (
+    _QUEUE_KEY_HELPER_LUA
+    + """
+local uid = ARGV[1]
+local target_val = ARGV[2]
+local new_ticket = ARGV[3]
+local ttl = tonumber(ARGV[4])
+local cur_val = redis.call('GET', KEYS[1])
+if cur_val then
+    local cur_q = queue_key_from_val(cur_val)
+    local cur_ticket = redis.call('GET', KEYS[2])
+    local cur_claim = redis.call('GET', KEYS[3])
+    local in_list = redis.call('LPOS', cur_q, uid) ~= false
+    if in_list and not ticket_is_claimed(cur_ticket, cur_claim) then
+        if cur_val ~= target_val then
+            return 'conflict'
+        end
+        redis.call('EXPIRE', KEYS[1], ttl)
+        if cur_ticket then
+            redis.call('EXPIRE', KEYS[2], ttl)
+        end
+        return 'renewed'
+    end
+    if cur_q ~= KEYS[4] then
+        redis.call('LREM', cur_q, 0, uid)
+    end
+end
+redis.call('SET', KEYS[1], target_val, 'EX', ttl)
+redis.call('SET', KEYS[2], new_ticket, 'EX', ttl)
+redis.call('DEL', KEYS[3])
+redis.call('LREM', KEYS[4], 0, uid)
+redis.call('RPUSH', KEYS[4], uid)
+return 'enqueued'
+"""
+)
+
+_DEQUEUE_LUA = (
+    _QUEUE_KEY_HELPER_LUA
+    + """
+local cur_val = redis.call('GET', KEYS[1])
+if cur_val then
+    redis.call('LREM', queue_key_from_val(cur_val), 0, ARGV[1])
+end
+redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+return 1
+"""
+)
+
+_STATUS_POLL_LUA = (
+    _QUEUE_KEY_HELPER_LUA
+    + """
+local cur_val = redis.call('GET', KEYS[1])
+if not cur_val then
+    return nil
+end
+local uid = ARGV[1]
+local ttl = tonumber(ARGV[2])
+local cur_ticket = redis.call('GET', KEYS[2])
+local cur_claim = redis.call('GET', KEYS[3])
+redis.call('EXPIRE', KEYS[1], ttl)
+if cur_ticket then
+    redis.call('EXPIRE', KEYS[2], ttl)
+end
+if not ticket_is_claimed(cur_ticket, cur_claim) then
+    local cur_q = queue_key_from_val(cur_val)
+    if redis.call('LPOS', cur_q, uid) == false then
+        redis.call('RPUSH', cur_q, uid)
+    end
+end
+return cur_val
+"""
+)
+
+_POP_LIVE_LUA = """
+local expected_val = ARGV[1]
+local exclude = ARGV[2]
+local claim_ttl = tonumber(ARGV[3])
+while true do
+    local uid = redis.call('LPOP', KEYS[1])
+    if not uid then
+        return nil
+    end
+    if exclude == '' or uid ~= exclude then
+        local ukey = 'mm:user:' .. uid
+        if redis.call('GET', ukey) == expected_val then
+            local tkey = 'mm:ticket:' .. uid
+            local ticket = redis.call('GET', tkey)
+            local claim = ticket or '__LEGACY__'
+            redis.call('SET', 'mm:claim:' .. uid, claim, 'EX', claim_ttl)
+            return {uid, ticket or ''}
+        end
+    end
+end
+"""
+
+_REQUEUE_FRONT_LUA = """
+local uid = ARGV[1]
+local expected_val = ARGV[2]
+local expected_ticket = ARGV[3]
+local cur_val = redis.call('GET', KEYS[2])
+if not cur_val then
     return 0
 end
-redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
-if redis.call('EXISTS', KEYS[2]) == 1 then
-    redis.call('EXPIRE', KEYS[2], tonumber(ARGV[2]))
+if expected_val ~= '' and cur_val ~= expected_val then
+    return 0
 end
+if expected_ticket ~= '__ANY__' then
+    local cur_ticket = redis.call('GET', KEYS[3])
+    if expected_ticket == '' then
+        if cur_ticket then
+            return 0
+        end
+    elseif cur_ticket ~= expected_ticket then
+        return 0
+    end
+end
+redis.call('DEL', KEYS[4])
+redis.call('LREM', KEYS[1], 0, uid)
+redis.call('LPUSH', KEYS[1], uid)
 return 1
 """
 
 _DELETE_TICKET_LUA = """
 if ARGV[1] == '' then
     if redis.call('EXISTS', KEYS[2]) == 0 then
-        redis.call('DEL', KEYS[1])
+        redis.call('DEL', KEYS[1], KEYS[3])
         return 1
     end
     return 0
 end
 if redis.call('GET', KEYS[2]) == ARGV[1] then
-    redis.call('DEL', KEYS[1], KEYS[2])
+    redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
     return 1
 end
 return 0
@@ -61,6 +185,10 @@ def _user_key(user_id: int) -> str:
 
 def _ticket_key(user_id: int) -> str:
     return f"mm:ticket:{user_id}"
+
+
+def _claim_key(user_id: int) -> str:
+    return f"mm:claim:{user_id}"
 
 
 def _queue_key(tc: str, mode: str = "dep") -> str:
@@ -81,40 +209,17 @@ def _make_user_queue_val(tc: str, mode: str) -> str:
     return tc
 
 
-async def _set_ticket(user_id: int, queue_val: str, ticket: str) -> None:
-    await redis_client.eval(
-        _SET_TICKET_LUA,
-        2,
-        _user_key(user_id),
-        _ticket_key(user_id),
-        queue_val,
-        ticket,
-        str(_QUEUE_TTL_S),
-    )
-
-
-async def _renew_ticket(user_id: int, expected_val: str) -> bool:
-    res = await redis_client.eval(
-        _RENEW_TICKET_LUA,
-        2,
-        _user_key(user_id),
-        _ticket_key(user_id),
-        expected_val,
-        str(_QUEUE_TTL_S),
-    )
-    return bool(res)
-
-
 async def _delete_ticket(user_id: int, expected_ticket: object = _UNSET) -> None:
     if expected_ticket is _UNSET:
-        await redis_client.delete(_user_key(user_id), _ticket_key(user_id))
+        await redis_client.delete(_user_key(user_id), _ticket_key(user_id), _claim_key(user_id))
         return
     expected_arg = "" if expected_ticket is None else str(expected_ticket)
     await redis_client.eval(
         _DELETE_TICKET_LUA,
-        2,
+        3,
         _user_key(user_id),
         _ticket_key(user_id),
+        _claim_key(user_id),
         expected_arg,
     )
 
@@ -144,36 +249,31 @@ async def enqueue(
         raise AppError(409, "ALREADY_IN_GAME", "У вас уже есть активная партия")
     queue_val = _make_user_queue_val(tc, mode)
     q_key = _queue_key(tc, mode)
-    queued_val = await redis_client.get(_user_key(user.id))
-    if queued_val is not None:
-        queued_tc, queued_mode = _parse_user_queue_val(queued_val)
-        in_list = await redis_client.lpos(_queue_key(queued_tc, queued_mode), str(user.id)) is not None
-        if in_list:
-            if queued_tc != tc or queued_mode != mode:
-                raise AppError(409, "QUEUE_CONFLICT", "Вы уже находитесь в другой очереди")
-            # Уже в очереди с теми же параметрами: продлить heartbeat, сохраняя ticket и FIFO.
-            if await _renew_ticket(user.id, queued_val):
-                return
-    ticket = uuid.uuid4().hex
-    await _set_ticket(user.id, queue_val, ticket)
-    await redis_client.lrem(q_key, 0, str(user.id))
-    await redis_client.rpush(q_key, str(user.id))
-
-
-async def _ensure_in_list(user_id: int, tc: str, mode: str = "dep") -> None:
-    # Ключ mm:user жив, а в LIST игрока нет (worker упал посреди пары) —
-    # возвращаем в очередь, иначе статус «queued» висел бы вечно.
-    q_key = _queue_key(tc, mode)
-    if await redis_client.lpos(q_key, str(user_id)) is None:
-        await redis_client.rpush(q_key, str(user_id))
+    res = await redis_client.eval(
+        _ENQUEUE_LUA,
+        4,
+        _user_key(user.id),
+        _ticket_key(user.id),
+        _claim_key(user.id),
+        q_key,
+        str(user.id),
+        queue_val,
+        uuid.uuid4().hex,
+        str(_QUEUE_TTL_S),
+    )
+    if res == "conflict":
+        raise AppError(409, "QUEUE_CONFLICT", "Вы уже находитесь в другой очереди")
 
 
 async def dequeue(user) -> None:
-    val = await redis_client.get(_user_key(user.id))
-    if val is not None:
-        tc, mode = _parse_user_queue_val(val)
-        await redis_client.lrem(_queue_key(tc, mode), 0, str(user.id))
-    await redis_client.delete(_user_key(user.id), _ticket_key(user.id))
+    await redis_client.eval(
+        _DEQUEUE_LUA,
+        3,
+        _user_key(user.id),
+        _ticket_key(user.id),
+        _claim_key(user.id),
+        str(user.id),
+    )
 
 
 async def status(db: AsyncSession, user) -> dict:
@@ -186,30 +286,35 @@ async def status(db: AsyncSession, user) -> dict:
             "game_id": str(game.id),
             "mode": game.mode,
         }
-    val = await redis_client.get(_user_key(user.id))
+    val = await redis_client.eval(
+        _STATUS_POLL_LUA,
+        3,
+        _user_key(user.id),
+        _ticket_key(user.id),
+        _claim_key(user.id),
+        str(user.id),
+        str(_QUEUE_TTL_S),
+    )
     if val is not None:
         tc, mode = _parse_user_queue_val(val)
-        if await _renew_ticket(user.id, val):
-            await _ensure_in_list(user.id, tc, mode)
-            return {"status": "queued", "time_control": tc, "game_id": None, "mode": mode}
+        return {"status": "queued", "time_control": tc, "game_id": None, "mode": mode}
     return {"status": "idle", "time_control": None, "game_id": None, "mode": None}
 
 
 async def _pop_live_ticket(
     queue_key: str, tc: str, mode: str = "dep", *, exclude: str | None = None
 ) -> tuple[str, str | None] | None:
-    while True:
-        user_id = await redis_client.lpop(queue_key)
-        if user_id is None:
-            return None
-        if exclude is not None and user_id == exclude:
-            continue
-        val, ticket = await redis_client.mget(_user_key(int(user_id)), _ticket_key(int(user_id)))
-        if val is not None:
-            user_tc, user_mode = _parse_user_queue_val(val)
-            if user_tc == tc and user_mode == mode:
-                return user_id, ticket
-        # Игрок сбежал или его heartbeat истёк — пропускаем.
+    res = await redis_client.eval(
+        _POP_LIVE_LUA,
+        1,
+        queue_key,
+        _make_user_queue_val(tc, mode),
+        exclude or "",
+        str(_CLAIM_TTL_S),
+    )
+    if not res:
+        return None
+    return res[0], (res[1] or None)
 
 
 async def _pop_live(
@@ -253,9 +358,30 @@ async def _is_ticket_live(
     return True
 
 
-async def _requeue_front(queue_key: str, user_id: str) -> None:
-    await redis_client.lrem(queue_key, 0, user_id)
-    await redis_client.lpush(queue_key, user_id)
+async def _requeue_front(
+    queue_key: str,
+    user_id: str,
+    expected_val: str | None = None,
+    expected_ticket: object = _UNSET,
+) -> bool:
+    uid = int(user_id)
+    ticket_arg = (
+        "__ANY__"
+        if expected_ticket is _UNSET
+        else ("" if expected_ticket is None else str(expected_ticket))
+    )
+    res = await redis_client.eval(
+        _REQUEUE_FRONT_LUA,
+        4,
+        queue_key,
+        _user_key(uid),
+        _ticket_key(uid),
+        _claim_key(uid),
+        str(user_id),
+        expected_val or "",
+        ticket_arg,
+    )
+    return bool(res)
 
 
 async def _match_pair(
@@ -269,8 +395,9 @@ async def _match_pair(
     a_ticket: object = _UNSET,
     b_ticket: object = _UNSET,
 ) -> None:
+    queue_val = _make_user_queue_val(tc, mode)
     if a == b:
-        await _requeue_front(queue_key, a)
+        await _requeue_front(queue_key, a, queue_val, a_ticket)
         return
     try:
         async with SessionLocal() as db:
@@ -283,9 +410,9 @@ async def _match_pair(
                 b_live = await _is_ticket_live(int(b), tc, mode, b_ticket)
                 if not (a_live and b_live):
                     if b_live:
-                        await _requeue_front(queue_key, b)
+                        await _requeue_front(queue_key, b, queue_val, b_ticket)
                     if a_live:
-                        await _requeue_front(queue_key, a)
+                        await _requeue_front(queue_key, a, queue_val, a_ticket)
                     return
                 await create_game(db, int(a), int(b), tc, now, mode=mode)
             await run_after_commit(db)
@@ -301,23 +428,21 @@ async def _match_pair(
             for user_id, ticket in ((a, a_ticket), (b, b_ticket)):
                 if int(user_id) in incomplete:
                     await _delete_ticket(int(user_id), ticket)
-                elif await _is_ticket_live(int(user_id), tc, mode, ticket):
-                    await _requeue_front(queue_key, user_id)
+                else:
+                    await _requeue_front(queue_key, user_id, queue_val, ticket)
             return
         if isinstance(exc, AppError) and exc.code == "USER_BANNED":
             banned = await _banned_ids([int(a), int(b)])
             for user_id, ticket in ((a, a_ticket), (b, b_ticket)):
                 if int(user_id) in banned:
                     await _delete_ticket(int(user_id), ticket)
-                elif await _is_ticket_live(int(user_id), tc, mode, ticket):
-                    await _requeue_front(queue_key, user_id)
+                else:
+                    await _requeue_front(queue_key, user_id, queue_val, ticket)
             return
         if not (isinstance(exc, AppError) and exc.code == "ALREADY_IN_GAME"):
             # Любой другой сбой: вернуть в очередь только ещё актуальные заявки в исходном порядке.
-            if await _is_ticket_live(int(b), tc, mode, b_ticket):
-                await _requeue_front(queue_key, b)
-            if await _is_ticket_live(int(a), tc, mode, a_ticket):
-                await _requeue_front(queue_key, a)
+            await _requeue_front(queue_key, b, queue_val, b_ticket)
+            await _requeue_front(queue_key, a, queue_val, a_ticket)
             raise
         # Откат уже произошёл.
         # Кто-то из пары уже в партии.
@@ -325,8 +450,8 @@ async def _match_pair(
         for user_id, ticket in ((a, a_ticket), (b, b_ticket)):
             if int(user_id) in in_game:
                 await _delete_ticket(int(user_id), ticket)
-            elif await _is_ticket_live(int(user_id), tc, mode, ticket):
-                await _requeue_front(queue_key, user_id)
+            else:
+                await _requeue_front(queue_key, user_id, queue_val, ticket)
         return
     # Пара создана: удаляем только совпавшие ticket-ы (новый поиск после abort не трогаем).
     await _delete_ticket(int(a), a_ticket)
@@ -339,6 +464,7 @@ async def tick(now: datetime) -> None:
     for mode in ("dep", "classic"):
         for tc in time_controls:
             queue_key = _queue_key(tc, mode)
+            queue_val = _make_user_queue_val(tc, mode)
             max_iters = max(1, await redis_client.llen(queue_key))
             for _ in range(max_iters):
                 if await redis_client.llen(queue_key) < 2:
@@ -349,8 +475,7 @@ async def tick(now: datetime) -> None:
                 a, a_ticket = popped_a
                 popped_b = await _pop_live_ticket(queue_key, tc, mode, exclude=a)
                 if popped_b is None:
-                    if await _is_ticket_live(int(a), tc, mode, a_ticket):
-                        await _requeue_front(queue_key, a)
+                    await _requeue_front(queue_key, a, queue_val, a_ticket)
                     break
                 b, b_ticket = popped_b
                 await _match_pair(
