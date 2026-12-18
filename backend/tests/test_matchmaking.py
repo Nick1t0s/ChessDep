@@ -257,3 +257,43 @@ async def test_banned_user_evicted_from_matchmaking_queue(alice, bob, admin) -> 
     await matchmaking.tick(clock_module.now())
     assert await redis_client.get(_user_key(bob_id)) is None
     assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(alice_id)]
+
+
+async def test_match_pair_skips_stale_ticket_after_ban_unban(alice, bob, admin) -> None:
+    alice_id, bob_id = await _queue_both(alice, bob)
+    q_key = _queue_key("3+2")
+    a = await matchmaking._pop_live(q_key, "3+2", "dep")
+    b = await matchmaking._pop_live(q_key, "3+2", "dep", exclude=a)
+    assert a is not None and b is not None
+
+    ban_resp = await admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "popped"})
+    assert ban_resp.status_code == 200, ban_resp.text
+    unban_resp = await admin.post(f"/api/v1/admin/users/{bob_id}/unban")
+    assert unban_resp.status_code == 200, unban_resp.text
+
+    await matchmaking._match_pair(a, b, "3+2", clock_module.now(), q_key, mode="dep")
+
+    async with SessionLocal() as db:
+        assert (await db.scalars(select(ActivePlayer))).all() == []
+        assert (await db.scalars(select(Game))).all() == []
+    assert await redis_client.lrange(q_key, 0, -1) == [str(alice_id)]
+    assert await redis_client.get(_user_key(bob_id)) is None
+
+
+async def test_match_pair_skips_cancelled_ticket(alice, bob) -> None:
+    alice_id, bob_id = await _queue_both(alice, bob)
+    q_key = _queue_key("3+2")
+    a = await matchmaking._pop_live(q_key, "3+2", "dep")
+    b = await matchmaking._pop_live(q_key, "3+2", "dep", exclude=a)
+    assert a is not None and b is not None
+
+    leave_resp = await bob.delete("/api/v1/matchmaking/queue")
+    assert leave_resp.status_code == 204, leave_resp.text
+
+    await matchmaking._match_pair(a, b, "3+2", clock_module.now(), q_key, mode="dep")
+
+    async with SessionLocal() as db:
+        assert (await db.scalars(select(ActivePlayer))).all() == []
+        assert (await db.scalars(select(Game))).all() == []
+    assert await redis_client.lrange(q_key, 0, -1) == [str(alice_id)]
+    assert await redis_client.get(_user_key(bob_id)) is None

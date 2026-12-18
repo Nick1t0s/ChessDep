@@ -8,6 +8,7 @@ from app.db import get_db
 from app.models import User
 from app.schemas.games import TimeControlIn
 from app.services import matchmaking
+from app.services.economy import lock_user_lifecycle
 
 router = APIRouter(prefix="/api/v1", tags=["matchmaking"])
 
@@ -22,7 +23,8 @@ async def join_queue(body: TimeControlIn, user: UserDep, db: DbDep) -> dict:
 
 
 @router.delete("/matchmaking/queue", status_code=204)
-async def leave_queue(user: UserDep) -> None:
+async def leave_queue(user: UserDep, db: DbDep) -> None:
+    await lock_user_lifecycle(db, user.id)
     await matchmaking.dequeue(user)
 
 

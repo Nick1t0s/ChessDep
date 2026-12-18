@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
 
+from app.core import clock as clock_module
 from app.core.errors import AppError
 from app.core.security import hash_password
 from app.db import SessionLocal
@@ -20,6 +21,7 @@ from app.models import (
 from app.redis import redis_client
 from app.services import admin_users as admin_users_service
 from app.services import games as games_service
+from app.services import matchmaking
 from app.services.settings import DEFAULTS
 from tests.conftest import anonymous, give_items, start_game
 
@@ -659,7 +661,7 @@ async def test_ban_concurrent_with_stale_session_no_deadlock(
 
 
 async def test_stale_ban_dequeue_does_not_cancel_post_unban_search(
-    bob, admin, monkeypatch
+    alice, bob, admin, monkeypatch
 ) -> None:
     bob_id = await _user_id("bob")
 
@@ -682,11 +684,21 @@ async def test_stale_ban_dequeue_does_not_cancel_post_unban_search(
     assert len(captured_hooks) == 1
 
     monkeypatch.undo()
-    # Имитируем истечение старого heartbeat до разбана, чтобы старый _dequeue
-    # не уперся в конфликт очередей, а ударил именно по новому поиску.
-    await redis_client.delete(f"mm:user:{bob_id}", "mm:queue:3+2")
+    # Быстрый разбан до выполнения отложенного _dequeue: сам unban_user обязан
+    # очистить старую очередь под lock_user_lifecycle, чтобы Боб не попал в матч без входа.
     unban_resp = await admin.post(f"/api/v1/admin/users/{bob_id}/unban")
     assert unban_resp.status_code == 200, unban_resp.text
+    assert await redis_client.get(f"mm:user:{bob_id}") is None
+    assert await redis_client.lrange("mm:queue:3+2", 0, -1) == []
+
+    q_alice = await alice.post(
+        "/api/v1/matchmaking/queue", json={"time_control": "3+2", "mode": "dep"}
+    )
+    assert q_alice.status_code == 202, q_alice.text
+    await matchmaking.tick(clock_module.now())
+    async with SessionLocal() as db:
+        assert await db.get(ActivePlayer, bob_id) is None
+    await alice.delete("/api/v1/matchmaking/queue")
 
     login_resp = await bob.post(
         "/api/v1/auth/login", json={"login": "bob", "password": "password123"}

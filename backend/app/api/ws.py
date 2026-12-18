@@ -12,7 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.config import settings
 from app.core.sessions import resolve_session
-from app.db import SessionLocal
+from app.db import SessionLocal, run_after_commit
 from app.models import Game, User
 from app.models.social import UserBlock
 from app.services import pubsub
@@ -43,18 +43,18 @@ def is_chat_event(event: dict) -> bool:
 async def _authenticate_ws(game_id: uuid.UUID, token: str | None) -> int | None:
     if token is None:
         return None
+    result: int | None = None
     async with SessionLocal() as db:
         async with db.begin():
             resolved = await resolve_session(db, token)
-            if resolved is None:
-                return None
-            _, user = resolved
-            if user.is_banned:
-                return None
-            game = await db.get(Game, game_id)
-            if game is None:
-                return None
-            return user.id
+            if resolved is not None:
+                _, user = resolved
+                if not user.is_banned:
+                    game = await db.get(Game, game_id)
+                    if game is not None:
+                        result = user.id
+        await run_after_commit(db)
+    return result
 
 
 async def _load_ws_snapshot(
@@ -71,13 +71,15 @@ async def _load_ws_snapshot(
 
 
 async def _is_session_active(token: str) -> bool:
+    active = False
     async with SessionLocal() as db:
         async with db.begin():
             resolved = await resolve_session(db, token)
-            if resolved is None:
-                return False
-            _, user = resolved
-            return not user.is_banned
+            if resolved is not None:
+                _, user = resolved
+                active = not user.is_banned
+        await run_after_commit(db)
+    return active
 
 
 async def _is_blocked_pair_by_login(db, viewer_id: int, sender_login: str) -> bool:
@@ -132,30 +134,50 @@ async def _pubsub_loop(
             now_mono = time.monotonic()
             need_recheck = now_mono - last_check >= _SESSION_RECHECK_S
             if need_recheck or isinstance(sender_login, str):
+                should_close = False
+                skip_chat = False
                 async with SessionLocal() as db:
-                    if need_recheck:
-                        last_check = now_mono
-                        resolved = await resolve_session(db, token)
-                        if resolved is None or resolved[1].is_banned:
-                            await websocket.close(code=4403)
-                            return
-                    if isinstance(sender_login, str) and await _is_blocked_pair_by_login(
-                        db, user_id, sender_login
-                    ):
-                        continue
+                    async with db.begin():
+                        if need_recheck:
+                            last_check = now_mono
+                            resolved = await resolve_session(db, token)
+                            if resolved is None or resolved[1].is_banned:
+                                should_close = True
+                        if (
+                            not should_close
+                            and isinstance(sender_login, str)
+                            and await _is_blocked_pair_by_login(db, user_id, sender_login)
+                        ):
+                            skip_chat = True
+                    await run_after_commit(db)
+                if should_close:
+                    await websocket.close(code=4403)
+                    return
+                if skip_chat:
+                    continue
             await websocket.send_json({"type": "chat", "data": event["chat"]})
             continue
+        should_close = False
+        game: Game | None = None
+        players: dict[str, User] = {}
+        last_action: dict | None = None
         async with SessionLocal() as db:
-            resolved = await resolve_session(db, token)
-            if resolved is None or resolved[1].is_banned:
-                await websocket.close(code=4403)
-                return
-            last_check = time.monotonic()
-            game = await db.get(Game, game_id)
-            if game is None:
-                continue
-            players = await game_players(db, game)
-            last_action = await last_game_action(db, game.id)
+            async with db.begin():
+                resolved = await resolve_session(db, token)
+                if resolved is None or resolved[1].is_banned:
+                    should_close = True
+                else:
+                    last_check = time.monotonic()
+                    game = await db.get(Game, game_id)
+                    if game is not None:
+                        players = await game_players(db, game)
+                        last_action = await last_game_action(db, game.id)
+            await run_after_commit(db)
+        if should_close:
+            await websocket.close(code=4403)
+            return
+        if game is None:
+            continue
         payload = _state_payload(game, user_id, players, last_action)
         for out in ws_messages(event, payload):
             await websocket.send_json(out)

@@ -41,7 +41,10 @@ async def resolve_session(
     now = datetime.now(UTC)
     if row.revoked_at is not None or row.expires_at <= now:
         return None
-    if (now - row.last_seen_at).total_seconds() > _LAST_SEEN_UPDATE_S:
+    user = await db.get(User, row.user_id)
+    if user is None:
+        return None
+    if not user.is_banned and (now - row.last_seen_at).total_seconds() > _LAST_SEEN_UPDATE_S:
         # Обновляем last_seen_at после коммита в короткой транзакции, чтобы не
         # блокировать строку sessions до lock_user_lifecycle (защита от дедлока с баном).
         session_id = row.id
@@ -61,9 +64,6 @@ async def resolve_session(
                     )
 
         after_commit(db, _touch_last_seen)
-    user = await db.get(User, row.user_id)
-    if user is None:
-        return None
     return row, user
 
 

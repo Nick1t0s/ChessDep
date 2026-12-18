@@ -147,6 +147,14 @@ async def _banned_ids(user_ids: list[int]) -> set[int]:
     return set(rows)
 
 
+async def _is_queued_for(user_id: int, tc: str, mode: str) -> bool:
+    val = await redis_client.get(_user_key(user_id))
+    if val is None:
+        return False
+    user_tc, user_mode = _parse_user_queue_val(val)
+    return user_tc == tc and user_mode == mode
+
+
 async def _requeue_front(queue_key: str, user_id: str) -> None:
     await redis_client.lrem(queue_key, 0, user_id)
     await redis_client.lpush(queue_key, user_id)
@@ -161,6 +169,18 @@ async def _match_pair(
     try:
         async with SessionLocal() as db:
             async with db.begin():
+                # Перепроверяем заявки под lock_user_lifecycle: за время между _pop_live и началом
+                # создания партии игрока могли забанить/разбанить или он сам вышел из поиска.
+                for uid in sorted((int(a), int(b))):
+                    await lock_user_lifecycle(db, uid)
+                a_live = await _is_queued_for(int(a), tc, mode)
+                b_live = await _is_queued_for(int(b), tc, mode)
+                if not (a_live and b_live):
+                    if b_live:
+                        await _requeue_front(queue_key, b)
+                    if a_live:
+                        await _requeue_front(queue_key, a)
+                    return
                 await create_game(db, int(a), int(b), tc, now, mode=mode)
             await run_after_commit(db)
     except Exception as exc:
@@ -175,7 +195,7 @@ async def _match_pair(
             for user_id in (a, b):
                 if int(user_id) in incomplete:
                     await redis_client.delete(_user_key(int(user_id)))
-                else:
+                elif await _is_queued_for(int(user_id), tc, mode):
                     await _requeue_front(queue_key, user_id)
             return
         if isinstance(exc, AppError) and exc.code == "USER_BANNED":
@@ -183,7 +203,7 @@ async def _match_pair(
             for user_id in (a, b):
                 if int(user_id) in banned:
                     await redis_client.delete(_user_key(int(user_id)))
-                else:
+                elif await _is_queued_for(int(user_id), tc, mode):
                     await _requeue_front(queue_key, user_id)
             return
         if not (isinstance(exc, AppError) and exc.code == "ALREADY_IN_GAME"):
@@ -197,7 +217,7 @@ async def _match_pair(
         for user_id in (a, b):
             if int(user_id) in in_game:
                 await redis_client.delete(_user_key(int(user_id)))
-            else:
+            elif await _is_queued_for(int(user_id), tc, mode):
                 await _requeue_front(queue_key, user_id)
         return
     # Пара создана.
