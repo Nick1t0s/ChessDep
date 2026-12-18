@@ -94,6 +94,7 @@ ChessDep — онлайн-шахматы (PvP) с элементами кази�
 - Часы запускаются только после первого хода чёрных. У каждой стороны есть `abort_first_move_s` (30 с) на первый ход, иначе партия **аннулируется** (`status = aborted`, без Elo и наград).
 - Флаг ставит `worker` по дедлайну (раздел 6). Если у соперника недостаточно материала для мата — флаг даёт ничью (`timeout_vs_insufficient`).
 - Сдача — в любой момент своей активной партии.
+- Бан игрока автоматически завершает его активную партию поражением для забаненного участника (сдачей, с пересчётом Elo и удалением из active_players) атомарно в одной транзакции с самим баном.
 - Предложение ничьей: одно активное; действует до ответа соперника или до следующего хода соперника; повторно предложить — только после своего следующего хода.
 - Abort вручную: пока любая сторона не сделала первый ход.
 - Отключение игрока на часы не влияет.
@@ -459,7 +460,7 @@ legacy/  site/  templates/       # старый фронт, только как 
 - `GET /leaderboard?by=elo|balance&limit=50` → `[{rank, login, elo, balance}]` (публично).
 - Админ (роль admin, всё пишет в `admin_audit`):
   - **Каталог (фаза 4):** CRUD `/admin/collections`, `POST /admin/collections/{id}/release`, `POST /admin/collections/{id}/retire`; скины `POST /admin/collections/{id}/items`, `PATCH|DELETE /admin/item-defs/{id}`; кейсы `POST /admin/collections/{id}/cases`, `PATCH|DELETE /admin/cases/{id}`, `PUT /admin/cases/{id}/drops`, `POST /admin/cases/{id}/drops/auto`; `POST /admin/users/{id}/grant-item`.
-  - **Пользователи и прочее (фаза 5):** `GET /admin/users?q=`, бан/разбан (бан отзывает сессии и сдаёт активную партию), `POST /admin/users/{id}/balance` `{delta, comment}`, `GET|PUT /admin/settings`, `GET /admin/rolls`, `GET /admin/games/{id}/events`, `GET /admin/market` (лоты и продажи), снятие лота админом.
+  - **Пользователи и прочее (фаза 5):** `GET /admin/users?q=`, бан/разбан (бан атомарно в одной транзакции снимает активные лоты, автоматически завершает активную партию поражением для забаненного участника, отзывает все сессии и после коммита удаляет игрока из очереди матчмейкинга; при ошибке откат полностью отменяет бан, а разбан и создание новой партии сериализуются с баном), `POST /admin/users/{id}/balance` `{delta, comment}`, `GET|PUT /admin/settings`, `GET /admin/rolls`, `GET /admin/games/{id}/events`, `GET /admin/market` (лоты и продажи), снятие лота админом.
 - `GET /internal/require-admin` → 204/403 (для nginx `auth_request`; наружу nginx этот путь не проксирует).
 
 ---

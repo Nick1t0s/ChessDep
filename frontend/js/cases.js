@@ -106,9 +106,7 @@ async function buyCase(id, btn) {
     toast('Кейс в инвентаре', 'success');
     const fresh = await api('GET', '/me');
     setBalance(fresh.balance);
-    let buying = false;
-
-await loadShop();
+    await loadShop();
   } catch (e) {
     toast(e.message, 'error');
     if (btn) btn.disabled = false;

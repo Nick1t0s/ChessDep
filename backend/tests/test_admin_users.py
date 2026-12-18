@@ -3,6 +3,7 @@ import uuid
 
 from sqlalchemy import select
 
+from app.core.errors import AppError
 from app.core.security import hash_password
 from app.db import SessionLocal
 from app.models import (
@@ -15,6 +16,7 @@ from app.models import (
     User,
 )
 from app.redis import redis_client
+from app.services import games as games_service
 from app.services.settings import DEFAULTS
 from tests.conftest import anonymous, give_items, start_game
 
@@ -367,6 +369,7 @@ async def test_admin_rarity_weights_and_daily_reward_rolls(admin) -> None:
 
 
 async def test_ban_concurrent_with_create_game_leaves_no_active_game(alice, bob, admin) -> None:
+    alice_id = await _user_id("alice")
     bob_id = await _user_id("bob")
     inv = await alice.post("/api/v1/invites", json={"time_control": "3+2"})
     assert inv.status_code == 200
@@ -382,5 +385,164 @@ async def test_ban_concurrent_with_create_game_leaves_no_active_game(alice, bob,
     async with SessionLocal() as db:
         bob_user = await db.get(User, bob_id)
         active = await db.get(ActivePlayer, bob_id)
+        created_game = (
+            await db.get(Game, uuid.UUID(accept_resp.json()["game_id"]))
+            if accept_resp.status_code == 200
+            else None
+        )
     assert bob_user is not None and bob_user.is_banned is True
     assert active is None
+    if created_game is not None:
+        alice_color = "white" if created_game.white_id == alice_id else "black"
+        assert created_game.status == "finished"
+        assert created_game.end_reason == "resign"
+        assert created_game.result == alice_color
+
+
+async def test_ban_error_rolls_back_atomically_and_retry_forfeits_game(
+    alice, bob, admin, rng, monkeypatch
+) -> None:
+    alice_id = await _user_id("alice")
+    bob_id = await _user_id("bob")
+
+    ids = await give_items("bob", ["genesis-wp"])
+    listing_resp = await bob.post(
+        "/api/v1/market/listings", json={"item_id": ids[0], "price": 25}
+    )
+    assert listing_resp.status_code == 201, listing_resp.text
+    listing_id = listing_resp.json()["id"]
+
+    game_id = await start_game(alice, bob, rng)
+
+    async def fail_forfeit(*args, **kwargs):
+        raise AppError(500, "INJECTED_ERROR", "fail")
+
+    monkeypatch.setattr(games_service, "forfeit", fail_forfeit)
+
+    resp = await admin.post(
+        f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "err"}
+    )
+    assert resp.status_code == 500, resp.text
+
+    async with SessionLocal() as db:
+        bob_user = await db.get(User, bob_id)
+        active_bob = await db.get(ActivePlayer, bob_id)
+        game = await db.get(Game, uuid.UUID(game_id))
+        listing = await db.get(MarketListing, listing_id)
+        audit_rows = (
+            await db.scalars(
+                select(AdminAudit).where(
+                    AdminAudit.action == "user.ban", AdminAudit.target == f"user:{bob_id}"
+                )
+            )
+        ).all()
+    assert bob_user is not None and bob_user.is_banned is False
+    assert active_bob is not None
+    assert game is not None and game.status == "active"
+    assert listing is not None and listing.status == "active"
+    assert len(audit_rows) == 0
+    assert (await bob.get("/api/v1/me")).status_code == 200
+
+    monkeypatch.undo()
+    retry_resp = await admin.post(
+        f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "retry"}
+    )
+    assert retry_resp.status_code == 200, retry_resp.text
+
+    async with SessionLocal() as db:
+        bob_user = await db.get(User, bob_id)
+        active_bob = await db.get(ActivePlayer, bob_id)
+        game = await db.get(Game, uuid.UUID(game_id))
+        listing = await db.get(MarketListing, listing_id)
+        audit_rows = (
+            await db.scalars(
+                select(AdminAudit).where(
+                    AdminAudit.action == "user.ban", AdminAudit.target == f"user:{bob_id}"
+                )
+            )
+        ).all()
+    assert bob_user is not None and bob_user.is_banned is True
+    assert active_bob is None
+    assert game is not None
+    alice_color = "white" if game.white_id == alice_id else "black"
+    assert game.status == "finished"
+    assert game.end_reason == "resign"
+    assert game.result == alice_color
+    assert listing is not None and listing.status == "cancelled"
+    assert len(audit_rows) == 1
+
+    repeat_resp = await admin.post(
+        f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "repeat"}
+    )
+    assert repeat_resp.status_code == 200, repeat_resp.text
+    async with SessionLocal() as db:
+        audit_rows_after = (
+            await db.scalars(
+                select(AdminAudit).where(
+                    AdminAudit.action == "user.ban", AdminAudit.target == f"user:{bob_id}"
+                )
+            )
+        ).all()
+    assert len(audit_rows_after) == 1
+
+
+async def test_ban_serialized_with_unban_never_forfeits_post_unban_game(
+    alice, bob, admin, rng, monkeypatch
+) -> None:
+    alice_id = await _user_id("alice")
+    bob_id = await _user_id("bob")
+    game1_id = await start_game(alice, bob, rng)
+
+    orig_forfeit = games_service.forfeit
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    triggered = False
+
+    async def paused_forfeit(db, game, color, now):
+        nonlocal triggered
+        if not triggered:
+            triggered = True
+            entered.set()
+            await release.wait()
+        return await orig_forfeit(db, game, color, now)
+
+    monkeypatch.setattr(games_service, "forfeit", paused_forfeit)
+
+    ban_task = asyncio.create_task(
+        admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "serial"})
+    )
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    unban_task = asyncio.create_task(admin.post(f"/api/v1/admin/users/{bob_id}/unban"))
+    await asyncio.sleep(0.05)
+    assert not unban_task.done()
+
+    release.set()
+    ban_resp, unban_resp = await asyncio.gather(ban_task, unban_task)
+    assert ban_resp.status_code == 200, ban_resp.text
+    assert unban_resp.status_code == 200, unban_resp.text
+
+    async with SessionLocal() as db:
+        game1 = await db.get(Game, uuid.UUID(game1_id))
+        bob_user = await db.get(User, bob_id)
+    assert game1 is not None
+    alice_color = "white" if game1.white_id == alice_id else "black"
+    assert game1.status == "finished"
+    assert game1.end_reason == "resign"
+    assert game1.result == alice_color
+    assert bob_user is not None and bob_user.is_banned is False
+    elo_after_ban = bob_user.elo
+    assert elo_after_ban < 1200
+
+    login_resp = await bob.post(
+        "/api/v1/auth/login", json={"login": "bob", "password": "password123"}
+    )
+    assert login_resp.status_code == 200, login_resp.text
+
+    game2_id = await start_game(alice, bob, rng)
+    async with SessionLocal() as db:
+        game2 = await db.get(Game, uuid.UUID(game2_id))
+        active_bob = await db.get(ActivePlayer, bob_id)
+        bob_user2 = await db.get(User, bob_id)
+    assert game2 is not None and game2.status == "active"
+    assert active_bob is not None and active_bob.game_id == uuid.UUID(game2_id)
+    assert bob_user2 is not None and bob_user2.elo == elo_after_ban

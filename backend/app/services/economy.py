@@ -1,10 +1,19 @@
-from sqlalchemy import select
+from sqlalchemy import BigInteger, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models import Ledger, User
 
 _INSUFFICIENT_FUNDS = AppError(400, "INSUFFICIENT_FUNDS", "Недостаточно ◈")
+
+
+async def lock_user_lifecycle(db: AsyncSession, user_id: int) -> None:
+    """Транзакционная advisory-блокировка пользователя (верхний уровень иерархии).
+
+    Сериализует бан/разбан с созданием партий и лотов в рамках одной транзакции
+    без нарушения порядка блокировок market_listings -> inventory_items -> games -> users.
+    """
+    await db.execute(select(func.pg_advisory_xact_lock(cast(user_id, BigInteger))))
 
 
 async def lock_user(db: AsyncSession, user_id: int) -> User:

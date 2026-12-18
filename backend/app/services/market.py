@@ -24,7 +24,7 @@ from app.schemas.market import (
     ListingOut,
     MarketStatsOut,
 )
-from app.services.economy import apply_delta, lock_user
+from app.services.economy import apply_delta, lock_user, lock_user_lifecycle
 from app.services.items import (
     case_ref_out,
     check_trade_hold,
@@ -63,6 +63,8 @@ async def load_listing_def(db: AsyncSession, def_id: int) -> tuple[ItemDef, Item
 
 
 async def create_listing(db: AsyncSession, user: User, item_id: int, price: int, now) -> MarketListing:
+    # 0. Верхний уровень иерархии: сериализация с ban/unban.
+    await lock_user_lifecycle(db, user.id)
     # 1. Предмет владельца, затем продавец (порядок блокировок: предметы → пользователи).
     items = await lock_items(db, user.id, [item_id])
     item = items[0]

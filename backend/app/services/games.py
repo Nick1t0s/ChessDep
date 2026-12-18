@@ -25,7 +25,7 @@ from app.models import ActivePlayer, Game, GameEvent, Ledger, User
 from app.redis import redis_client
 from app.schemas.games import DepEvent, EloDelta, GameOver, Rewards
 from app.services import pubsub
-from app.services.economy import apply_delta, lock_user
+from app.services.economy import apply_delta, lock_user, lock_user_lifecycle
 from app.services.elo import elo_update
 from app.services.game_clock import (
     DEP_CLOCK_PAUSE_MS,
@@ -190,6 +190,8 @@ async def create_game(
         white_id, black_id = user_a_id, user_b_id
     else:
         white_id, black_id = user_b_id, user_a_id
+    for uid in sorted((white_id, black_id)):
+        await lock_user_lifecycle(db, uid)
     users = {
         user.id: user
         for user in (
