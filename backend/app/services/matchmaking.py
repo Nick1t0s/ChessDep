@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 
 from sqlalchemy import select
@@ -5,11 +6,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.db import SessionLocal, run_after_commit
-from app.models import ActivePlayer, Game
+from app.models import ActivePlayer, Game, User
 from app.redis import redis_client
 from app.services.games import create_game
 from app.services.items import ensure_loadout_complete, loadout_complete
 from app.services.settings import get_setting
+
+logger = logging.getLogger("app.matchmaking")
 
 _QUEUE_TTL_S = 10
 
@@ -48,18 +51,22 @@ async def enqueue(db: AsyncSession, user, tc: str, mode: str = "dep") -> None:
     active = await db.get(ActivePlayer, user.id)
     if active is not None:
         raise AppError(409, "ALREADY_IN_GAME", "У вас уже есть активная партия")
-    queued_val = await redis_client.get(_user_key(user.id))
-    if queued_val is not None:
-        queued_tc, queued_mode = _parse_user_queue_val(queued_val)
-        if queued_tc != tc or queued_mode != mode:
-            raise AppError(409, "QUEUE_CONFLICT", "Вы уже находитесь в другой очереди")
-        # Уже в очереди с теми же параметрами: продлить heartbeat, не дублировать в списке.
-        await redis_client.expire(_user_key(user.id), _QUEUE_TTL_S)
-        await _ensure_in_list(user.id, tc, mode)
-        return
     queue_val = _make_user_queue_val(tc, mode)
-    await redis_client.set(_user_key(user.id), queue_val, ex=_QUEUE_TTL_S)
-    await redis_client.rpush(_queue_key(tc, mode), str(user.id))
+    q_key = _queue_key(tc, mode)
+    acquired = await redis_client.set(_user_key(user.id), queue_val, ex=_QUEUE_TTL_S, nx=True)
+    if not acquired:
+        queued_val = await redis_client.get(_user_key(user.id))
+        if queued_val is not None:
+            queued_tc, queued_mode = _parse_user_queue_val(queued_val)
+            if queued_tc != tc or queued_mode != mode:
+                raise AppError(409, "QUEUE_CONFLICT", "Вы уже находитесь в другой очереди")
+            # Уже в очереди с теми же параметрами: продлить heartbeat, не дублировать в списке.
+            await redis_client.expire(_user_key(user.id), _QUEUE_TTL_S)
+            await _ensure_in_list(user.id, tc, mode)
+            return
+        await redis_client.set(_user_key(user.id), queue_val, ex=_QUEUE_TTL_S)
+    await redis_client.lrem(q_key, 0, str(user.id))
+    await redis_client.rpush(q_key, str(user.id))
 
 
 async def _ensure_in_list(user_id: int, tc: str, mode: str = "dep") -> None:
@@ -98,11 +105,15 @@ async def status(db: AsyncSession, user) -> dict:
     return {"status": "idle", "time_control": None, "game_id": None, "mode": None}
 
 
-async def _pop_live(queue_key: str, tc: str, mode: str = "dep") -> str | None:
+async def _pop_live(
+    queue_key: str, tc: str, mode: str = "dep", *, exclude: str | None = None
+) -> str | None:
     while True:
         user_id = await redis_client.lpop(queue_key)
         if user_id is None:
             return None
+        if exclude is not None and user_id == exclude:
+            continue
         val = await redis_client.get(_user_key(int(user_id)))
         if val is not None:
             user_tc, user_mode = _parse_user_queue_val(val)
@@ -121,9 +132,27 @@ async def _in_game_ids(user_ids: list[int]) -> set[int]:
     return set(rows)
 
 
+async def _banned_ids(user_ids: list[int]) -> set[int]:
+    async with SessionLocal() as db:
+        rows = (
+            await db.scalars(
+                select(User.id).where(User.id.in_(user_ids), User.is_banned.is_(True))
+            )
+        ).all()
+    return set(rows)
+
+
+async def _requeue_front(queue_key: str, user_id: str) -> None:
+    await redis_client.lrem(queue_key, 0, user_id)
+    await redis_client.lpush(queue_key, user_id)
+
+
 async def _match_pair(
     a: str, b: str, tc: str, now: datetime, queue_key: str, mode: str = "dep"
 ) -> None:
+    if a == b:
+        await _requeue_front(queue_key, a)
+        return
     try:
         async with SessionLocal() as db:
             async with db.begin():
@@ -142,11 +171,20 @@ async def _match_pair(
                 if int(user_id) in incomplete:
                     await redis_client.delete(_user_key(int(user_id)))
                 else:
-                    await redis_client.lpush(queue_key, user_id)
+                    await _requeue_front(queue_key, user_id)
+            return
+        if isinstance(exc, AppError) and exc.code == "USER_BANNED":
+            banned = await _banned_ids([int(a), int(b)])
+            for user_id in (a, b):
+                if int(user_id) in banned:
+                    await redis_client.delete(_user_key(int(user_id)))
+                else:
+                    await _requeue_front(queue_key, user_id)
             return
         if not (isinstance(exc, AppError) and exc.code == "ALREADY_IN_GAME"):
             # Любой другой сбой: вернуть пару в начало очереди в исходном порядке.
-            await redis_client.lpush(queue_key, b, a)
+            await _requeue_front(queue_key, b)
+            await _requeue_front(queue_key, a)
             raise
         # Откат уже произошёл.
         # Кто-то из пары уже в партии.
@@ -155,7 +193,7 @@ async def _match_pair(
             if int(user_id) in in_game:
                 await redis_client.delete(_user_key(int(user_id)))
             else:
-                await redis_client.lpush(queue_key, user_id)
+                await _requeue_front(queue_key, user_id)
         return
     # Пара создана.
     await redis_client.delete(_user_key(int(a)), _user_key(int(b)))
@@ -167,12 +205,15 @@ async def tick(now: datetime) -> None:
     for mode in ("dep", "classic"):
         for tc in time_controls:
             queue_key = _queue_key(tc, mode)
-            while await redis_client.llen(queue_key) >= 2:
+            max_iters = max(1, await redis_client.llen(queue_key))
+            for _ in range(max_iters):
+                if await redis_client.llen(queue_key) < 2:
+                    break
                 a = await _pop_live(queue_key, tc, mode)
                 if a is None:
                     break
-                b = await _pop_live(queue_key, tc, mode)
+                b = await _pop_live(queue_key, tc, mode, exclude=a)
                 if b is None:
-                    await redis_client.lpush(queue_key, a)
+                    await _requeue_front(queue_key, a)
                     break
                 await _match_pair(a, b, tc, now, queue_key, mode=mode)

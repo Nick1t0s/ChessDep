@@ -6,16 +6,24 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import client_ip, current_user
+from app.config import settings
+from app.core.deps import client_ip
 from app.core.errors import AppError
 from app.core.ratelimit import count, hit, incr
-from app.core.security import DUMMY_HASH, hash_password, verify_password
-from app.core.sessions import clear_session_cookie, create_session, revoke_session, set_session_cookie
+from app.core.security import DUMMY_HASH, hash_password_async, verify_password_async
+from app.core.sessions import (
+    clear_session_cookie,
+    create_session,
+    resolve_session,
+    revoke_session,
+    set_session_cookie,
+)
 from app.api.me import me_out
 from app.db import get_db
 from app.models import User
+from app.redis import redis_client
 from app.schemas.auth import LoginIn, MeOut, RegisterIn
-from app.services.economy import apply_delta
+from app.services.economy import apply_delta, lock_user
 from app.services.items import grant_base_items
 from app.services.settings import get_setting
 
@@ -39,7 +47,7 @@ async def register(
     user = User(
         login=body.login,
         email=body.email,
-        password_hash=hash_password(body.password),
+        password_hash=await hash_password_async(body.password),
         balance=0,
     )
     db.add(user)
@@ -68,25 +76,31 @@ async def login(
 ) -> MeOut:
     ip = client_ip(request)
     await hit(f"rl:login:{ip}", limit=10, window_s=60)
-    loginfail_key = f"rl:loginfail:{body.login.lower()}"
+    loginfail_key = f"rl:loginfail:{ip or 'unknown'}:{body.login.lower()}"
     if await count(loginfail_key) >= 5:
         raise AppError(429, "RATE_LIMITED", "Слишком много попыток, подождите")
     user = await db.scalar(select(User).where(User.login == body.login))
     if user is None:
-        verify_password(DUMMY_HASH, body.password)
-        raise AppError(401, "INVALID_CREDENTIALS", "Неверный логин или пароль")
-    if not verify_password(user.password_hash, body.password):
+        await verify_password_async(DUMMY_HASH, body.password)
         await incr(loginfail_key, 900)
         raise AppError(401, "INVALID_CREDENTIALS", "Неверный логин или пароль")
+    if not await verify_password_async(user.password_hash, body.password):
+        await incr(loginfail_key, 900)
+        raise AppError(401, "INVALID_CREDENTIALS", "Неверный логин или пароль")
+    user = await lock_user(db, user.id)
     if user.is_banned:
         raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
+    await redis_client.delete(loginfail_key)
     token = await create_session(db, user.id, ip, request.headers.get("user-agent"))
     set_session_cookie(response, token)
     return me_out(user)
 
 
 @router.post("/logout", status_code=204)
-async def logout(request: Request, response: Response, db: DbDep, user=Depends(current_user)) -> None:
-    session_id = getattr(request.state, "session_id", None)
-    await revoke_session(db, session_id)
+async def logout(request: Request, response: Response, db: DbDep) -> None:
+    token = request.cookies.get(settings.cookie_name)
+    if token:
+        resolved = await resolve_session(db, token)
+        if resolved is not None:
+            await revoke_session(db, resolved[0].id)
     clear_session_cookie(response)

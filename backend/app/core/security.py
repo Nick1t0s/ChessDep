@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import secrets
 
@@ -18,6 +19,14 @@ def verify_password(password_hash: str, password: str) -> bool:
     except (VerifyMismatchError, InvalidHashError):
         return False
     return True
+
+
+async def hash_password_async(password: str) -> str:
+    return await asyncio.to_thread(hash_password, password)
+
+
+async def verify_password_async(password_hash: str, password: str) -> bool:
+    return await asyncio.to_thread(verify_password, password_hash, password)
 
 
 def new_session_token() -> str:

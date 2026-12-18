@@ -1,7 +1,10 @@
 server {
     listen 80;
     server_tokens off;
-    location / { return 301 https://$host:${HTTPS_PORT}$request_uri; }
+    location / {
+        ${HTTP_HOST_CHECK}
+        return 301 https://${REDIRECT_HOST}:${HTTPS_PORT}$request_uri;
+    }
 }
 server {
     listen 443 ssl;

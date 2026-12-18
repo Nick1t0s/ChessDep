@@ -3,13 +3,14 @@ from typing import Annotated
 
 import app.core.clock as clock
 from fastapi import APIRouter, Depends, Query, Request
+from pydantic import AwareDatetime
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user
 from app.core.errors import AppError
 from app.core.ratelimit import hit
-from app.core.security import hash_password, verify_password
+from app.core.security import hash_password_async, verify_password_async
 from app.core.sessions import revoke_all
 from app.db import get_db
 from app.models import ActivePlayer, Game, Ledger, User
@@ -56,9 +57,10 @@ async def claim_daily_reward_endpoint(user: UserDep, db: DbDep) -> DailyRewardCl
 async def change_password(
     body: PasswordIn, request: Request, user: UserDep, db: DbDep
 ) -> None:
-    if not verify_password(user.password_hash, body.old_password):
+    await hit(f"rl:password:{user.id}", limit=5, window_s=300)
+    if not await verify_password_async(user.password_hash, body.old_password):
         raise AppError(400, "WRONG_PASSWORD", "Неверный пароль")
-    user.password_hash = hash_password(body.new_password)
+    user.password_hash = await hash_password_async(body.new_password)
     session_id = getattr(request.state, "session_id", None)
     await revoke_all(db, user.id, except_session_id=session_id)
 
@@ -73,7 +75,7 @@ async def read_active_game(user: UserDep, db: DbDep) -> dict:
 async def read_games_history(
     user: UserDep,
     db: DbDep,
-    before: datetime | None = None,
+    before: AwareDatetime | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> GamesHistoryOut:
     query = select(Game).where(
@@ -111,6 +113,7 @@ async def read_games_history(
                 color=color,
                 result=game.result,
                 end_reason=game.end_reason,
+                mode=game.mode,
                 time_control=game.time_control,
                 finished_at=game.finished_at,
                 elo_delta=elo_delta,
@@ -124,7 +127,7 @@ async def read_games_history(
 async def read_ledger(
     user: UserDep,
     db: DbDep,
-    cursor: int | None = None,
+    cursor: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> Page[LedgerItemOut]:
     query = select(Ledger).where(Ledger.user_id == user.id)

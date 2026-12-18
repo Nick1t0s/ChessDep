@@ -98,15 +98,37 @@ def add_event(db: AsyncSession, game: Game, *, actor: str, kind: str, payload: d
     )
 
 
+_DEADLINE_LUA = """
+local cur = redis.call('GET', KEYS[2])
+if cur and tonumber(cur) > tonumber(ARGV[2]) then
+    return 0
+end
+redis.call('SET', KEYS[2], ARGV[2], 'EX', 86400)
+if ARGV[3] == '' then
+    redis.call('ZREM', KEYS[1], ARGV[1])
+else
+    redis.call('ZADD', KEYS[1], tonumber(ARGV[3]), ARGV[1])
+end
+return 1
+"""
+
+
 def schedule_deadline(db: AsyncSession, game: Game) -> None:
-    game_id = game.id
+    game_id = str(game.id)
+    version = game.version
+    dl = deadline(game)
+    dl_arg = str(to_ms(dl)) if dl is not None else ""
 
     async def _hook() -> None:
-        dl = deadline(game)
-        if dl is None:
-            await redis_client.zrem("clock:deadlines", str(game_id))
-        else:
-            await redis_client.zadd("clock:deadlines", {str(game_id): to_ms(dl)})
+        await redis_client.eval(
+            _DEADLINE_LUA,
+            2,
+            "clock:deadlines",
+            f"clock:deadline_ver:{game_id}",
+            game_id,
+            str(version),
+            dl_arg,
+        )
 
     after_commit(db, _hook)
 
@@ -143,6 +165,7 @@ async def _guard_action(
     if game.status != "active":
         raise _NOT_ACTIVE
     if is_expired(game, now):
+        await redis_client.zadd("clock:deadlines", {str(game.id): to_ms(now)}, lt=True)
         raise _TIME_EXPIRED
     return game, color
 
@@ -156,6 +179,8 @@ async def create_game(
     *,
     mode: Literal["dep", "classic"] = "dep",
 ) -> Game:
+    if user_a_id == user_b_id:
+        raise AppError(400, "SELF_MATCH", "Нельзя играть с самим собой")
     if mode not in ("dep", "classic"):
         raise AppError(400, "INVALID_MODE", "Недопустимый режим игры")
     time_controls = await get_setting(db, "time_controls")
@@ -168,9 +193,19 @@ async def create_game(
     users = {
         user.id: user
         for user in (
-            await db.scalars(select(User).where(User.id.in_([white_id, black_id])))
+            await db.scalars(
+                select(User)
+                .where(User.id.in_([white_id, black_id]))
+                .order_by(User.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
         ).all()
     }
+    if white_id not in users or black_id not in users:
+        raise AppError(404, "USER_NOT_FOUND", "Пользователь не найден")
+    if users[white_id].is_banned or users[black_id].is_banned:
+        raise AppError(403, "USER_BANNED", "Пользователь заблокирован")
     base_ms, inc_ms = parse_time_control(time_control)
     abort_first_move_s = int(await get_setting(db, "abort_first_move_s"))
     await ensure_loadout_complete(db, white_id)
@@ -329,6 +364,13 @@ async def do_dep(
     else:
         game.black_deps += 1
     game.repetition = {position_key(resolution.board): 1}
+    if game.clock_running:
+        left = remaining_ms(game, color, now)
+        if color == "white":
+            game.white_ms = left
+        else:
+            game.black_ms = left
+        game.turn_started_at = now
     bump(game)
     add_event(
         db,
@@ -359,11 +401,6 @@ async def do_dep(
     if game.status == "active":
         pause = timedelta(milliseconds=DEP_CLOCK_PAUSE_MS)
         if game.clock_running:
-            left = remaining_ms(game, color, now)
-            if color == "white":
-                game.white_ms = left
-            else:
-                game.black_ms = left
             game.turn_started_at = now + pause
         elif game.abort_deadline is not None:
             game.abort_deadline = game.abort_deadline + pause
@@ -471,7 +508,7 @@ async def do_abort(
     db: AsyncSession, user: User, game_id: uuid.UUID, expected_version: int | None, now: datetime
 ) -> Game:
     game, color = await _guard_action(db, user.id, game_id, expected_version, now)
-    if game.ply >= 2:
+    if game.ply >= 2 or game.white_deps > 0 or game.black_deps > 0:
         raise AppError(400, "ABORT_NOT_ALLOWED", "Абортировать можно до первых ходов")
     bump(game)
     add_event(db, game, actor=color, kind="abort", payload={})
@@ -484,7 +521,7 @@ async def do_abort(
 async def check_timeout(db: AsyncSession, game: Game, now: datetime) -> bool:
     if game.status != "active" or not is_expired(game, now):
         return False
-    if not game.clock_running:
+    if not game.clock_running and game.white_deps == 0 and game.black_deps == 0:
         # Истёк abort_deadline: аннулирование.
         game_over = await finish_game(db, game, None, "abort_no_first_move", now, aborted=True)
         bump(game)

@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from app.core import clock
 from app.core.errors import AppError
-from app.db import SessionLocal, run_after_commit
+from app.db import SessionLocal, engine, run_after_commit
 from app.models import Game
 from app.redis import redis_client
 from app.services import matchmaking
@@ -78,6 +78,8 @@ async def tick_clocks(now: datetime) -> None:
             await _process_deadline(raw_id, now)
         except Exception:
             logger.exception("deadline processing failed for %s", raw_id)
+            with contextlib.suppress(Exception):
+                await redis_client.zadd(DEADLINES_KEY, {raw_id: now_ms + 5_000})
 
 
 async def main() -> None:
@@ -107,6 +109,10 @@ async def main() -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
             with contextlib.suppress(NotImplementedError):
                 loop.remove_signal_handler(sig)
+        with contextlib.suppress(Exception):
+            await redis_client.aclose()
+        with contextlib.suppress(Exception):
+            await engine.dispose()
 
 
 if __name__ == "__main__":

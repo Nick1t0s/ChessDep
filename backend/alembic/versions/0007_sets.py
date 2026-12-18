@@ -383,6 +383,18 @@ def downgrade() -> None:
     op.alter_column("inventory_items", "item_def_id", existing_type=sa.Integer(), nullable=False)
     op.alter_column("inventory_items", "wear", existing_type=sa.REAL(), nullable=False)
 
+    op.drop_constraint(op.f("ck_cases_status_whitelist"), "cases", type_="check")
+    op.execute(
+        sa.text(
+            "UPDATE cases SET status = CASE WHEN status = 'on_sale' THEN 'active' "
+            "WHEN status = 'off_sale' THEN 'closed' ELSE status END"
+        )
+    )
+    op.create_check_constraint(
+        op.f("ck_cases_status_whitelist"),
+        "cases",
+        "status IN ('draft', 'active', 'closed')",
+    )
     op.drop_constraint(op.f("ck_cases_kind_ref"), "cases", type_="check")
     op.drop_constraint(op.f("ck_cases_kind_whitelist"), "cases", type_="check")
     op.drop_constraint(

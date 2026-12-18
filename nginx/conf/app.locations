@@ -38,12 +38,14 @@
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 3600s;
     }
 
     location = /admin.html {
         auth_request /_auth/admin;
-        error_page 401 403 = @to_login;
+        error_page 401 = @to_login;
+        error_page 403 = @to_home;
         try_files $uri =404;
     }
     location = /_auth/admin {
@@ -54,6 +56,7 @@
         proxy_set_header Cookie $http_cookie;
     }
     location @to_login { return 302 /login.html?next=/admin.html; }
+    location @to_home { return 302 /index.html; }
 
     # Статика всегда сверяется с сервером (ETag → 304): правки фронта видны без Ctrl+F5.
     location / { expires -1; try_files $uri $uri/ =404; }

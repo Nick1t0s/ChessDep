@@ -16,7 +16,11 @@ async def publish_game(game_id: uuid.UUID, message: dict) -> None:
 
 async def subscribe(channel: str) -> PubSub:
     pubsub = redis_client.pubsub()
-    await pubsub.subscribe(channel)
+    try:
+        await pubsub.subscribe(channel)
+    except Exception:
+        await pubsub.aclose()
+        raise
     return pubsub
 
 

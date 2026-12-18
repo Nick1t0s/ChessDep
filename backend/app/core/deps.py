@@ -34,7 +34,7 @@ async def optional_user(request: Request, db: AsyncSession = Depends(get_db)) ->
         return None
     row, user = resolved
     if user.is_banned:
-        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
+        return None
     request.state.session_id = row.id
     return user
 

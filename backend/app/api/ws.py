@@ -1,20 +1,29 @@
 import asyncio
 import contextlib
 import json
+import logging
+import time
 import uuid
 
 import app.core.clock as clock
 from fastapi import APIRouter, WebSocket
+from sqlalchemy import and_, or_, select
 from starlette.websockets import WebSocketDisconnect
 
 from app.config import settings
 from app.core.sessions import resolve_session
 from app.db import SessionLocal
 from app.models import Game, User
+from app.models.social import UserBlock
 from app.services import pubsub
 from app.services.game_view import build_state, game_players, last_game_action
 
+logger = logging.getLogger("app.ws")
 router = APIRouter(tags=["ws"])
+
+MAX_WS_PER_USER = 10
+_SESSION_RECHECK_S = 15.0
+_user_ws_counts: dict[int, int] = {}
 
 
 def ws_messages(message: dict, state: dict) -> list[dict]:
@@ -31,9 +40,7 @@ def is_chat_event(event: dict) -> bool:
     return "chat" in event
 
 
-async def _load_ws_context(
-    game_id: uuid.UUID, token: str | None
-) -> tuple[User, Game, dict[str, User], dict | None] | None:
+async def _authenticate_ws(game_id: uuid.UUID, token: str | None) -> int | None:
     if token is None:
         return None
     async with SessionLocal() as db:
@@ -47,9 +54,45 @@ async def _load_ws_context(
             game = await db.get(Game, game_id)
             if game is None:
                 return None
+            return user.id
+
+
+async def _load_ws_snapshot(
+    game_id: uuid.UUID, user_id: int
+) -> tuple[Game, dict[str, User], dict | None] | None:
+    async with SessionLocal() as db:
+        async with db.begin():
+            game = await db.get(Game, game_id)
+            if game is None:
+                return None
             players = await game_players(db, game)
             last_action = await last_game_action(db, game.id)
-        return user, game, players, last_action
+        return game, players, last_action
+
+
+async def _is_session_active(token: str) -> bool:
+    async with SessionLocal() as db:
+        async with db.begin():
+            resolved = await resolve_session(db, token)
+            if resolved is None:
+                return False
+            _, user = resolved
+            return not user.is_banned
+
+
+async def _is_blocked_pair_by_login(db, viewer_id: int, sender_login: str) -> bool:
+    sender_id = await db.scalar(select(User.id).where(User.login == sender_login))
+    if sender_id is None or sender_id == viewer_id:
+        return False
+    block_id = await db.scalar(
+        select(UserBlock.id).where(
+            or_(
+                and_(UserBlock.blocker_id == viewer_id, UserBlock.blocked_id == sender_id),
+                and_(UserBlock.blocker_id == sender_id, UserBlock.blocked_id == viewer_id),
+            )
+        )
+    )
+    return block_id is not None
 
 
 def _state_payload(game: Game, user_id: int, players: dict[str, User], last_action: dict | None) -> dict:
@@ -57,18 +100,26 @@ def _state_payload(game: Game, user_id: int, players: dict[str, User], last_acti
     return state.model_dump(mode="json", by_alias=True)
 
 
-async def _client_loop(websocket: WebSocket) -> None:
+async def _client_loop(websocket: WebSocket, token: str) -> None:
+    last_check = time.monotonic()
     while True:
         data = await websocket.receive_json()
+        now_mono = time.monotonic()
+        if now_mono - last_check >= _SESSION_RECHECK_S:
+            last_check = now_mono
+            if not await _is_session_active(token):
+                await websocket.close(code=4403)
+                return
         if isinstance(data, dict) and data.get("type") == "ping":
             await websocket.send_json({"type": "pong"})
         # Прочие сообщения клиента игнорируются.
 
 
 async def _pubsub_loop(
-    websocket: WebSocket, pubsub, game_id: uuid.UUID, user_id: int
+    websocket: WebSocket, pubsub_conn, game_id: uuid.UUID, user_id: int, token: str
 ) -> None:
-    async for message in pubsub.listen():
+    last_check = time.monotonic()
+    async for message in pubsub_conn.listen():
         if message.get("type") != "message":
             continue
         try:
@@ -76,9 +127,30 @@ async def _pubsub_loop(
         except (TypeError, ValueError):
             continue
         if is_chat_event(event):
+            chat_data = event.get("chat") or {}
+            sender_login = chat_data.get("login") if isinstance(chat_data, dict) else None
+            now_mono = time.monotonic()
+            need_recheck = now_mono - last_check >= _SESSION_RECHECK_S
+            if need_recheck or isinstance(sender_login, str):
+                async with SessionLocal() as db:
+                    if need_recheck:
+                        last_check = now_mono
+                        resolved = await resolve_session(db, token)
+                        if resolved is None or resolved[1].is_banned:
+                            await websocket.close(code=4403)
+                            return
+                    if isinstance(sender_login, str) and await _is_blocked_pair_by_login(
+                        db, user_id, sender_login
+                    ):
+                        continue
             await websocket.send_json({"type": "chat", "data": event["chat"]})
             continue
         async with SessionLocal() as db:
+            resolved = await resolve_session(db, token)
+            if resolved is None or resolved[1].is_banned:
+                await websocket.close(code=4403)
+                return
+            last_check = time.monotonic()
             game = await db.get(Game, game_id)
             if game is None:
                 continue
@@ -92,23 +164,32 @@ async def _pubsub_loop(
 @router.websocket("/ws/games/{game_id}")
 async def ws_game(websocket: WebSocket, game_id: uuid.UUID) -> None:
     token = websocket.cookies.get(settings.cookie_name)
-    context = await _load_ws_context(game_id, token)
-    if context is None:
+    user_id = await _authenticate_ws(game_id, token)
+    if user_id is None or token is None:
         await websocket.close(code=4403)
         return
-    user, game, players, last_action = context
-    channel = pubsub.game_channel(game.id)
-    pubsub_conn = await pubsub.subscribe(channel)
+    if _user_ws_counts.get(user_id, 0) >= MAX_WS_PER_USER:
+        await websocket.close(code=4429)
+        return
+    _user_ws_counts[user_id] = _user_ws_counts.get(user_id, 0) + 1
+    channel = pubsub.game_channel(game_id)
+    pubsub_conn = None
     reader_task: asyncio.Task | None = None
     listener_task: asyncio.Task | None = None
     try:
+        pubsub_conn = await pubsub.subscribe(channel)
+        snapshot = await _load_ws_snapshot(game_id, user_id)
+        if snapshot is None:
+            await websocket.close(code=4404)
+            return
+        game, players, last_action = snapshot
         await websocket.accept()
         await websocket.send_json(
-            {"type": "state", "data": _state_payload(game, user.id, players, last_action)}
+            {"type": "state", "data": _state_payload(game, user_id, players, last_action)}
         )
-        reader_task = asyncio.create_task(_client_loop(websocket))
+        reader_task = asyncio.create_task(_client_loop(websocket, token))
         listener_task = asyncio.create_task(
-            _pubsub_loop(websocket, pubsub_conn, game.id, user.id)
+            _pubsub_loop(websocket, pubsub_conn, game.id, user_id, token)
         )
         done, pending = await asyncio.wait(
             {reader_task, listener_task}, return_when=asyncio.FIRST_COMPLETED
@@ -118,14 +199,28 @@ async def ws_game(websocket: WebSocket, game_id: uuid.UUID) -> None:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         for task in done:
-            with contextlib.suppress(Exception):
+            try:
                 task.result()
+            except WebSocketDisconnect:
+                pass
+            except Exception:
+                logger.exception("ws task failed for game %s user %s", game_id, user_id)
     except WebSocketDisconnect:
         pass
     finally:
         for task in (reader_task, listener_task):
-            if task is not None:
+            if task is not None and not task.done():
                 task.cancel()
-        with contextlib.suppress(Exception):
-            await pubsub_conn.unsubscribe(channel)
-        await pubsub_conn.aclose()
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        if pubsub_conn is not None:
+            with contextlib.suppress(Exception):
+                await pubsub_conn.unsubscribe(channel)
+            with contextlib.suppress(Exception):
+                await pubsub_conn.aclose()
+        cur = _user_ws_counts.get(user_id, 0)
+        if cur <= 1:
+            _user_ws_counts.pop(user_id, None)
+        else:
+            _user_ws_counts[user_id] = cur - 1

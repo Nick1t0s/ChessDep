@@ -139,7 +139,10 @@ def build_dep_options(game: Game, viewer_color: str, multiplier: float) -> DepOp
     elif deps_left <= 0:
         reason = "DEP_LIMIT_REACHED"
     pieces = []
-    for option in list_dep_options(chess.Board(game.fen), multiplier):
+    board = chess.Board(game.fen)
+    if viewer_color in ("white", "black"):
+        board.turn = chess.WHITE if viewer_color == "white" else chess.BLACK
+    for option in list_dep_options(board, multiplier):
         pieces.append(
             DepPieceOut(
                 square=option.square,
