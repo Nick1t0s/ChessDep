@@ -241,3 +241,40 @@ async def test_old_friend_notification_cannot_accept_recreated_request(alice, bo
     assert response.json()['error']['code'] == 'ACTION_NOT_ALLOWED'
     assert (await bob.get('/api/v1/friends')).json()['items'] == []
     assert len((await bob.get('/api/v1/friends/requests')).json()['incoming']) == 1
+
+
+@pytest.mark.asyncio
+async def test_social_regressions_invites_rematch_blocks_and_bounds(
+    alice: AsyncClient, bob: AsyncClient, carol: AsyncClient, rng
+):
+    # 1. POST /invites возвращает time_control; повторный send после decline -> 400 INVITE_DECLINED.
+    await alice.post("/api/v1/friends/requests", json={"login": "bob"})
+    alice_id = (await alice.get("/api/v1/me")).json()["id"]
+    await bob.post(f"/api/v1/friends/requests/{alice_id}/accept")
+    # Принятие через /friends помечает уведомление friend_request прочитанным.
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] == 0
+
+    inv = await alice.post("/api/v1/invites", json={"time_control": "5+0", "mode": "classic"})
+    assert inv.status_code == 200
+    assert inv.json()["time_control"] == "5+0"
+    code = inv.json()["code"]
+    bob_id = (await bob.get("/api/v1/me")).json()["id"]
+    assert (await alice.post(f"/api/v1/invites/{code}/send", json={"friend_id": bob_id})).status_code == 200
+    assert (await bob.post(f"/api/v1/invites/{code}/decline")).status_code == 204
+    resend = await alice.post(f"/api/v1/invites/{code}/send", json={"friend_id": bob_id})
+    assert resend.status_code == 400
+    assert resend.json()["error"]["code"] == "INVITE_DECLINED"
+
+    # 2. Rematch проверяет блокировку до ALREADY_IN_GAME (нет оракула приватности).
+    game_id = await start_game(alice, bob, rng, "3+2")
+    await bob.post(f"/api/v1/games/{game_id}/resign")
+    await bob.post("/api/v1/me/blocks", json={"login": "alice"})
+    await start_game(bob, carol, rng, "3+2")
+    rem = await alice.post(f"/api/v1/games/{game_id}/rematch")
+    assert rem.status_code == 403
+    assert rem.json()["error"]["code"] == "CONTACT_BLOCKED"
+
+    # 3. Выход за int64/int32 или наивный datetime -> 422, а не 500.
+    assert (await alice.post("/api/v1/notifications/99999999999999999999/read")).status_code == 422
+    assert (await alice.get(f"/api/v1/games/{game_id}/events?after_seq=3000000000")).status_code == 422
+    assert (await alice.get("/api/v1/me/games?before=2026-01-01T00:00:00")).status_code == 422

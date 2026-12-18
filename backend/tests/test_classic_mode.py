@@ -346,3 +346,12 @@ async def test_matchmaking_heartbeat_conflict_and_cancel(alice: AsyncClient) -> 
     assert st_idle.get("mode") is None
     assert st_idle.get("time_control") is None
     assert st_idle.get("game_id") is None
+
+
+@pytest.mark.asyncio
+async def test_me_games_reports_classic_mode(alice: AsyncClient, bob: AsyncClient, rng: FixedRng) -> None:
+    game_id = await start_classic_game(alice, bob, rng, "3+2")
+    await bob.post(f"/api/v1/games/{game_id}/resign")
+    items = (await alice.get("/api/v1/me/games")).json()["items"]
+    assert items[0]["id"] == game_id
+    assert items[0]["mode"] == "classic"

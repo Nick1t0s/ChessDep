@@ -345,3 +345,52 @@ async def test_audit(admin, db) -> None:
         "board.create",
         "set.release",
     ]
+
+
+async def test_delete_collection_with_case_and_validation_edges(admin) -> None:
+    item_set = await create_set(admin, code="autumn")
+    detail = await add_collection(admin, item_set["id"], code="leaf")
+    coll_id = detail["collections"][0]["id"]
+    def_id = detail["collections"][0]["items"][0]["id"]
+    assert detail["collections"][0]["items"][0]["is_upgrade_target"] is True
+
+    # Создаём кейс коллекции и удаляем коллекцию -> 204 без 500 FK error.
+    c_resp = await admin.post(
+        "/api/v1/admin/cases",
+        json={"code": "leaf-case", "name": "Leaf", "price": 50, "kind": "collection", "collection_id": coll_id},
+    )
+    assert c_resp.status_code == 201, c_resp.text
+    case_id = c_resp.json()["id"]
+
+    del_resp = await admin.delete(f"/api/v1/admin/collections/{coll_id}")
+    assert del_resp.status_code == 204, del_resp.text
+
+    # Явный null для обязательных полей PATCH -> 422 вместо 500.
+    assert (await admin.patch(f"/api/v1/admin/sets/{item_set['id']}", json={"name": None})).status_code == 422
+    # Наивный datetime и int32 overflow -> 422.
+    assert (
+        await admin.post(
+            "/api/v1/admin/cases",
+            json={
+                "code": "bad-dt",
+                "name": "Bad",
+                "price": 50,
+                "kind": "set",
+                "set_id": item_set["id"],
+                "sale_starts_at": "2027-01-01T00:00:00",
+            },
+        )
+    ).status_code == 422
+    assert (
+        await admin.post(
+            "/api/v1/admin/cases",
+            json={
+                "code": "big-sort",
+                "name": "Big",
+                "price": 50,
+                "sort": 3_000_000_000,
+                "kind": "custom",
+            },
+        )
+    ).status_code == 422
+    assert case_id > 0 and def_id > 0

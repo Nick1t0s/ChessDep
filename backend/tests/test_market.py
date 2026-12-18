@@ -481,7 +481,8 @@ async def test_kind_filter(alice, bob) -> None:
     assert await _ids("kind=board") == {lb["id"]}
     assert await _ids("kind=case") == {lc["id"]}
     assert await _ids("case_id=1") == {lc["id"]}
-    assert await _ids("set=genesis") == {ls["id"], lb["id"]}
+    assert await _ids("set=genesis") == {ls["id"], lb["id"], lc["id"]}
+    assert await _ids("collection=genesis") == {ls["id"]}
 
 
 async def test_base_item_not_listable(alice) -> None:

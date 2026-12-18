@@ -352,6 +352,7 @@ async def test_dep_options_endpoint(alice, bob, rng) -> None:
     assert data["available"] is False
     assert data["unavailable_reason"] == "NOT_YOUR_TURN"
     assert len(data["pieces"]) == 14
+    assert all(p["square"][1] in ("7", "8") for p in data["pieces"])
 
     rng.values = [0.0]
     resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})
@@ -604,3 +605,45 @@ async def test_publish_after_commit(alice, bob, rng) -> None:
     assert message["game_over"]["end_reason"] == "resign"
     await pubsub.unsubscribe(game_channel(uuid.UUID(game_id)))
     await pubsub.aclose()
+
+
+async def test_abort_blocked_after_turn1_dep_and_timeout_is_rated(alice, bob, rng, frozen) -> None:
+    import app.core.clock as clock
+    from app.worker import tick_clocks
+
+    game_id = await start_game(alice, bob, rng)
+    rng.values = [0.99]  # fail dep
+    resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})
+    assert resp.status_code == 200, resp.text
+
+    # После депа бесплатный abort запрещён даже при ply < 2.
+    resp_abort = await alice.post(f"/api/v1/games/{game_id}/abort")
+    assert resp_abort.status_code == 400
+    assert resp_abort.json()["error"]["code"] == "ABORT_NOT_ALLOWED"
+
+    # Истечение abort_deadline после депа засчитывает поражение по времени, а не бесплатный abort.
+    frozen.advance(35)
+    await tick_clocks(clock.now())
+    state = (await alice.get(f"/api/v1/games/{game_id}")).json()
+    assert state["status"] == "finished"
+    assert state["result"] == "black"
+    assert state["end_reason"] == "timeout"
+
+
+async def test_dep_event_records_post_think_clocks(alice, bob, rng, frozen) -> None:
+    game_id = await start_game(alice, bob, rng)
+    assert (await alice.post(f"/api/v1/games/{game_id}/move", json={"uci": "e2e4"})).status_code == 200
+    assert (await bob.post(f"/api/v1/games/{game_id}/move", json={"uci": "e7e5"})).status_code == 200
+    frozen.advance(5)
+    rng.values = [0.0]
+    resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})
+    assert resp.status_code == 200, resp.text
+
+    async with SessionLocal() as db:
+        ev = (
+            await db.scalars(
+                select(GameEvent)
+                .where(GameEvent.game_id == uuid.UUID(game_id), GameEvent.kind == "dep")
+            )
+        ).one()
+    assert ev.white_ms == resp.json()["state"]["clocks"]["white_ms"]

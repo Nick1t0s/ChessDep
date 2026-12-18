@@ -152,3 +152,48 @@ async def test_trade_history_buys_sells_and_isolation(
     page2 = resp_page2.json()
     assert len(page2["items"]) == 1
     assert page2["items"][0]["id"] < page1["items"][0]["id"]
+
+
+@pytest.mark.asyncio
+async def test_trade_history_ordered_by_closed_at(
+    alice: AsyncClient, bob: AsyncClient, db, frozen
+):
+    from datetime import timedelta
+
+    alice_user = (await db.scalars(select(User).where(User.login == "alice"))).one()
+    bob_user = (await db.scalars(select(User).where(User.login == "bob"))).one()
+    item_def = (await db.scalars(select(ItemDef))).first()
+    item_ids = await give_items("alice", [item_def.code, item_def.code])
+    t0 = clock.now()
+
+    # Лот 1 создан раньше, но продан позже (t0 + 2h).
+    l1 = MarketListing(
+        item_id=item_ids[0],
+        item_def_id=item_def.id,
+        seller_id=alice_user.id,
+        buyer_id=bob_user.id,
+        price=100,
+        fee=5,
+        status="sold",
+        created_at=t0,
+        closed_at=t0 + timedelta(hours=2),
+    )
+    # Лот 2 создан позже, но продан раньше (t0 + 1h).
+    l2 = MarketListing(
+        item_id=item_ids[1],
+        item_def_id=item_def.id,
+        seller_id=alice_user.id,
+        buyer_id=bob_user.id,
+        price=200,
+        fee=10,
+        status="sold",
+        created_at=t0 + timedelta(minutes=10),
+        closed_at=t0 + timedelta(hours=1),
+    )
+    db.add_all([l1, l2])
+    await db.commit()
+
+    page1 = (await alice.get("/api/v1/me/trades?limit=1")).json()
+    assert page1["items"][0]["id"] == l1.id
+    page2 = (await alice.get(f"/api/v1/me/trades?limit=1&before_id={page1['next_cursor']}")).json()
+    assert page2["items"][0]["id"] == l2.id

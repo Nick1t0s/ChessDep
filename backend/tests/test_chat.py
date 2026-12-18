@@ -139,3 +139,28 @@ async def test_chat_auth_and_404(client, alice) -> None:
     resp = await alice.get(get_url)
     assert resp.status_code == 404
     assert resp.json()["error"]["code"] == "GAME_NOT_FOUND"
+
+
+async def test_chat_blocks_and_nul_validation(alice, bob, carol, rng) -> None:
+    game_id = await start_game(alice, bob, rng)
+    url = f"/api/v1/games/{game_id}/chat"
+
+    # NUL-байт отклоняется 422, а не 500.
+    resp_nul = await alice.post(url, json={"body": "hi\x00"})
+    assert resp_nul.status_code == 422
+
+    # Carol пишет сообщение до блокировки.
+    assert (await carol.post(url, json={"body": "before block"})).status_code == 201
+
+    # Alice блокирует Carol: Carol больше не может писать, а Alice не видит её сообщения в GET.
+    assert (await alice.post("/api/v1/me/blocks", json={"login": "carol"})).status_code == 204
+    carol_id = (await carol.get("/api/v1/me")).json()["id"]
+    await redis_client.delete(f"rl:chat:{carol_id}")
+    resp_blocked = await carol.post(url, json={"body": "after block"})
+    assert resp_blocked.status_code == 403
+    assert resp_blocked.json()["error"]["code"] == "CONTACT_BLOCKED"
+
+    alice_msgs = (await alice.get(url)).json()["items"]
+    assert [m["login"] for m in alice_msgs] == []
+    bob_msgs = (await bob.get(url)).json()["items"]
+    assert [m["login"] for m in bob_msgs] == ["carol"]

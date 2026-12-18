@@ -204,3 +204,38 @@ async def test_expired_session_rejected(client, db) -> None:
 
     me = await client.get("/api/v1/me")
     assert me.status_code == 401
+
+
+async def test_logout_clears_cookie_when_banned_and_login_no_enum(client, db) -> None:
+    resp = await register(client, login="alice")
+    assert resp.status_code == 201
+    async with db.begin():
+        user = (await db.scalars(select(User))).one()
+        user.is_banned = True
+
+    # Забаненный может очистить куку через /logout.
+    out = await client.post("/api/v1/auth/logout")
+    assert out.status_code == 204
+    assert "Max-Age=0" in out.headers["set-cookie"]
+
+    # Несуществующий логин тоже ограничен после 5 попыток с того же IP (нет перечисления).
+    for _ in range(5):
+        r = await client.post("/api/v1/auth/login", json={"login": "ghost_user", "password": "bad"})
+        assert r.status_code == 401
+    r6 = await client.post("/api/v1/auth/login", json={"login": "ghost_user", "password": "bad"})
+    assert r6.status_code == 429
+
+
+async def test_password_change_rate_limited(client) -> None:
+    await register(client, login="alice")
+    for _ in range(5):
+        r = await client.post(
+            "/api/v1/me/password",
+            json={"old_password": "wrong-pass", "new_password": "new-password-8"},
+        )
+        assert r.status_code == 400
+    r6 = await client.post(
+        "/api/v1/me/password",
+        json={"old_password": "wrong-pass", "new_password": "new-password-8"},
+    )
+    assert r6.status_code == 429

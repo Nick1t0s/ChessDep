@@ -225,3 +225,35 @@ async def test_match_failure_requeues_both(alice, bob, monkeypatch) -> None:
         await matchmaking.tick(clock_module.now())
 
     assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(alice_id), str(bob_id)]
+
+
+async def test_duplicate_queue_entry_does_not_loop_or_self_match(alice, frozen) -> None:
+    alice_id = await _user_id("alice")
+    resp = await alice.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+    assert resp.status_code == 202
+
+    # Симулируем истёкший mm:user, при этом старый элемент остался в списке, затем повторный enqueue.
+    await redis_client.delete(_user_key(alice_id))
+    resp = await alice.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+    assert resp.status_code == 202
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(alice_id)]
+
+    # Даже если в списке вручную оказался дубль, tick не падает и не зацикливается.
+    await redis_client.rpush(_queue_key("3+2"), str(alice_id))
+    await matchmaking.tick(clock_module.now())
+    assert (await alice.get("/api/v1/me/active-game")).json() == {"game_id": None}
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(alice_id)]
+
+
+async def test_banned_user_evicted_from_matchmaking_queue(alice, bob, admin) -> None:
+    alice_id, bob_id = await _queue_both(alice, bob)
+    resp = await admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "test"})
+    assert resp.status_code == 200
+
+    # Возвращаем bob_id в Redis вручную (гонка ban_user vs tick).
+    await redis_client.set(_user_key(bob_id), "3+2", ex=10)
+    await redis_client.rpush(_queue_key("3+2"), str(bob_id))
+
+    await matchmaking.tick(clock_module.now())
+    assert await redis_client.get(_user_key(bob_id)) is None
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(alice_id)]

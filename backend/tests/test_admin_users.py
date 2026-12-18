@@ -344,3 +344,21 @@ async def test_admin_rolls_events_market_audit(alice, bob, admin, rng) -> None:
     assert body["items"][0]["admin_login"] == "admin"
     ids_in_order = [row["id"] for row in body["items"]]
     assert ids_in_order == sorted(ids_in_order, reverse=True)
+
+
+async def test_admin_rarity_weights_and_daily_reward_rolls(admin) -> None:
+    weights = {
+        "common": 5000,
+        "uncommon": 2500,
+        "rare": 1500,
+        "epic": 700,
+        "legendary": 250,
+        "mythic": 50,
+    }
+    resp = await admin.put("/api/v1/admin/settings/rarity_weights", json={"value": weights})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["value"] == weights
+
+    resp_rolls = await admin.get("/api/v1/admin/rolls?kind=daily_reward")
+    assert resp_rolls.status_code == 200, resp_rolls.text
+    assert resp_rolls.json()["items"] == []
