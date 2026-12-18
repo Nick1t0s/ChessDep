@@ -1,19 +1,25 @@
+import asyncio
 import uuid
 
 import pytest
 from sqlalchemy import select
 
+from app.api import matchmaking as api_matchmaking
 from app.core import clock as clock_module
 from app.db import SessionLocal
 from app.models import ActivePlayer, Game, User
 from app.redis import redis_client
 from app.services import matchmaking
 from app.worker import tick_clocks
-from tests.conftest import register
+from tests.conftest import anonymous, register
 
 
 def _user_key(user_id: int) -> str:
     return f"mm:user:{user_id}"
+
+
+def _ticket_key(user_id: int) -> str:
+    return f"mm:ticket:{user_id}"
 
 
 def _queue_key(tc: str) -> str:
@@ -297,3 +303,197 @@ async def test_match_pair_skips_cancelled_ticket(alice, bob) -> None:
         assert (await db.scalars(select(Game))).all() == []
     assert await redis_client.lrange(q_key, 0, -1) == [str(alice_id)]
     assert await redis_client.get(_user_key(bob_id)) is None
+
+
+async def test_revoked_session_cannot_enqueue_or_dequeue_after_ban_unban(
+    bob, admin, monkeypatch
+) -> None:
+    bob_id = await _user_id("bob")
+
+    # 1. Начавшийся до бана POST /matchmaking/queue после разбана отклоняется 401.
+    orig_service_lock = matchmaking.lock_user_lifecycle
+    enq_paused = asyncio.Event()
+    release_enq = asyncio.Event()
+    gated_enq = False
+
+    async def paused_enqueue_lock(db, user_id):
+        nonlocal gated_enq
+        if user_id == bob_id and not gated_enq:
+            gated_enq = True
+            enq_paused.set()
+            await release_enq.wait()
+        return await orig_service_lock(db, user_id)
+
+    monkeypatch.setattr(matchmaking, "lock_user_lifecycle", paused_enqueue_lock)
+
+    enq_task = asyncio.create_task(
+        bob.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+    )
+    await asyncio.wait_for(enq_paused.wait(), timeout=5)
+
+    assert (await admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "r1"})).status_code == 200
+    assert (await admin.post(f"/api/v1/admin/users/{bob_id}/unban")).status_code == 200
+
+    release_enq.set()
+    enq_resp = await enq_task
+    assert enq_resp.status_code == 401, enq_resp.text
+    assert enq_resp.json()["error"]["code"] == "UNAUTHENTICATED"
+    assert await redis_client.get(_user_key(bob_id)) is None
+    assert await redis_client.get(_ticket_key(bob_id)) is None
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == []
+
+    # 2. Начавшийся до бана DELETE /matchmaking/queue после разбана не удаляет новый поиск.
+    monkeypatch.undo()
+    async with anonymous() as old_bob:
+        login_old = await old_bob.post(
+            "/api/v1/auth/login", json={"login": "bob", "password": "password123"}
+        )
+        assert login_old.status_code == 200, login_old.text
+
+        orig_api_lock = api_matchmaking.lock_user_lifecycle
+        del_paused = asyncio.Event()
+        release_del = asyncio.Event()
+        gated_del = False
+
+        async def paused_leave_lock(db, user_id):
+            nonlocal gated_del
+            if user_id == bob_id and not gated_del:
+                gated_del = True
+                del_paused.set()
+                await release_del.wait()
+            return await orig_api_lock(db, user_id)
+
+        monkeypatch.setattr(api_matchmaking, "lock_user_lifecycle", paused_leave_lock)
+
+        del_task = asyncio.create_task(old_bob.delete("/api/v1/matchmaking/queue"))
+        await asyncio.wait_for(del_paused.wait(), timeout=5)
+
+        assert (await admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "r2"})).status_code == 200
+        assert (await admin.post(f"/api/v1/admin/users/{bob_id}/unban")).status_code == 200
+        monkeypatch.undo()
+
+        login_new = await bob.post(
+            "/api/v1/auth/login", json={"login": "bob", "password": "password123"}
+        )
+        assert login_new.status_code == 200, login_new.text
+        new_q = await bob.post(
+            "/api/v1/matchmaking/queue", json={"time_control": "5+0", "mode": "classic"}
+        )
+        assert new_q.status_code == 202, new_q.text
+
+        release_del.set()
+        del_resp = await del_task
+        assert del_resp.status_code == 401, del_resp.text
+        assert del_resp.json()["error"]["code"] == "UNAUTHENTICATED"
+
+        assert await redis_client.get(_user_key(bob_id)) == "classic:5+0"
+        status_resp = await bob.get("/api/v1/matchmaking/status")
+        assert status_resp.status_code == 200, status_resp.text
+        assert status_resp.json() == {
+            "status": "queued",
+            "time_control": "5+0",
+            "game_id": None,
+            "mode": "classic",
+        }
+
+
+async def test_cancel_and_reenqueue_preserves_fifo_with_ticket(
+    alice, bob, carol, monkeypatch
+) -> None:
+    alice_id, bob_id = await _queue_both(alice, bob)
+    carol_resp = await carol.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+    assert carol_resp.status_code == 202, carol_resp.text
+    carol_id = await _user_id("carol")
+
+    orig_lock = matchmaking.lock_user_lifecycle
+    match_paused = asyncio.Event()
+    release_match = asyncio.Event()
+    gated = False
+
+    async def paused_match_lock(db, user_id):
+        nonlocal gated
+        if not gated:
+            gated = True
+            match_paused.set()
+            await release_match.wait()
+        return await orig_lock(db, user_id)
+
+    monkeypatch.setattr(matchmaking, "lock_user_lifecycle", paused_match_lock)
+
+    tick_task = asyncio.create_task(matchmaking.tick(clock_module.now()))
+    await asyncio.wait_for(match_paused.wait(), timeout=5)
+
+    # Боб отменяет поиск и встаёт заново позади Кэрол уже с новым ticket.
+    assert (await bob.delete("/api/v1/matchmaking/queue")).status_code == 204
+    assert (
+        await bob.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+    ).status_code == 202
+
+    release_match.set()
+    await tick_task
+
+    alice_active = (await alice.get("/api/v1/me/active-game")).json()["game_id"]
+    carol_active = (await carol.get("/api/v1/me/active-game")).json()["game_id"]
+    bob_active = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+    assert alice_active is not None
+    assert carol_active == alice_active
+    assert bob_active is None
+
+    bob_status = await bob.get("/api/v1/matchmaking/status")
+    assert bob_status.status_code == 200
+    assert bob_status.json() == {
+        "status": "queued",
+        "time_control": "3+2",
+        "game_id": None,
+        "mode": "dep",
+    }
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(bob_id)]
+
+
+async def test_delayed_match_cleanup_does_not_cancel_new_search_after_abort(
+    alice, bob, monkeypatch
+) -> None:
+    alice_id, bob_id = await _queue_both(alice, bob)
+
+    orig_delete_ticket = matchmaking._delete_ticket
+    cleanup_paused = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    gated = False
+
+    async def paused_delete_ticket(user_id, expected_ticket=matchmaking._UNSET):
+        nonlocal gated
+        if not gated:
+            gated = True
+            cleanup_paused.set()
+            await release_cleanup.wait()
+        return await orig_delete_ticket(user_id, expected_ticket)
+
+    monkeypatch.setattr(matchmaking, "_delete_ticket", paused_delete_ticket)
+
+    tick_task = asyncio.create_task(matchmaking.tick(clock_module.now()))
+    await asyncio.wait_for(cleanup_paused.wait(), timeout=5)
+
+    # Партия уже создана, но очистка Redis ещё не выполнилась.
+    game_id = (await alice.get("/api/v1/me/active-game")).json()["game_id"]
+    assert game_id is not None
+
+    abort_resp = await alice.post(f"/api/v1/games/{game_id}/abort")
+    assert abort_resp.status_code == 200, abort_resp.text
+    requeue_resp = await alice.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+    assert requeue_resp.status_code == 202, requeue_resp.text
+
+    release_cleanup.set()
+    await tick_task
+
+    assert await redis_client.get(_user_key(alice_id)) == "3+2"
+    assert await redis_client.get(_ticket_key(alice_id)) is not None
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(alice_id)]
+    assert (await alice.get("/api/v1/matchmaking/status")).json() == {
+        "status": "queued",
+        "time_control": "3+2",
+        "game_id": None,
+        "mode": "dep",
+    }
+
+    assert await redis_client.get(_user_key(bob_id)) is None
+    assert await redis_client.get(_ticket_key(bob_id)) is None

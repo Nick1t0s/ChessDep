@@ -83,6 +83,17 @@ async def revoke_all(
             row.revoked_at = now
 
 
+async def verify_session_active(db: AsyncSession, user_id: int, session_id: int) -> bool:
+    row = await db.scalar(
+        select(SessionModel)
+        .where(SessionModel.id == session_id)
+        .execution_options(populate_existing=True)
+    )
+    if row is None or row.user_id != user_id:
+        return False
+    return row.revoked_at is None and row.expires_at > datetime.now(UTC)
+
+
 def _ttl_seconds() -> int:
     return settings.session_ttl_days * 24 * 60 * 60
 
