@@ -555,7 +555,7 @@ async def test_poll_after_abort_does_not_lose_new_search(alice, bob, monkeypatch
         assert gid is not None
         assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
         poll = (await bob.get("/api/v1/matchmaking/status")).json()
-        assert poll["status"] == "queued"
+        assert poll["status"] == "idle"
         assert (
             await bob.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
         ).status_code == 202
@@ -639,3 +639,115 @@ async def test_poll_before_game_and_abort_preserves_new_search(alice, bob, monke
         "mode": "dep",
     }
     assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(bob_id)]
+
+
+async def test_slow_cleanup_after_claim_expiry_preserves_new_search(
+    alice, bob, monkeypatch
+) -> None:
+    _, bob_id = await _queue_both(alice, bob)
+    old_ticket = await redis_client.get(_ticket_key(bob_id))
+    assert old_ticket is not None
+    orig_after_commit = matchmaking.run_after_commit
+
+    async def pause(db):
+        await orig_after_commit(db)
+        gid = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+        assert gid is not None
+        assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
+        await asyncio.sleep(5.2)
+        assert not await redis_client.exists(matchmaking._claim_key(bob_id))
+        poll = (await bob.get("/api/v1/matchmaking/status")).json()
+        assert poll["status"] == "idle"
+        assert (
+            await bob.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+        ).status_code == 202
+        new_ticket = await redis_client.get(_ticket_key(bob_id))
+        assert new_ticket is not None and new_ticket != old_ticket
+
+    monkeypatch.setattr(matchmaking, "run_after_commit", pause)
+    await matchmaking.tick(clock_module.now())
+
+    status = (await bob.get("/api/v1/matchmaking/status")).json()
+    assert status == {
+        "status": "queued",
+        "time_control": "3+2",
+        "game_id": None,
+        "mode": "dep",
+    }
+    assert await redis_client.lrange(_queue_key("3+2"), 0, -1) == [str(bob_id)]
+
+
+async def test_worker_crash_after_commit_does_not_rematch_after_abort(
+    alice, bob, carol, monkeypatch
+) -> None:
+    await _queue_both(alice, bob)
+
+    async def crash(*args, **kwargs):
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as m:
+        m.setattr(matchmaking, "_delete_ticket", crash)
+        try:
+            await matchmaking.tick(clock_module.now())
+        except asyncio.CancelledError:
+            pass
+
+    gid = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+    assert gid is not None
+    assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
+    await asyncio.sleep(5.2)
+
+    poll = (await bob.get("/api/v1/matchmaking/status")).json()
+    assert poll["status"] == "idle"
+    assert (
+        await carol.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+    ).status_code == 202
+    await matchmaking.tick(clock_module.now())
+    assert (await bob.get("/api/v1/me/active-game")).json()["game_id"] is None
+
+
+async def test_exclude_does_not_drop_new_search_preserving_fifo(
+    alice, bob, carol, monkeypatch
+) -> None:
+    await _queue_both(alice, bob)
+    orig_pop = matchmaking._pop_live_ticket
+    done = False
+
+    async def pause(*args, **kwargs):
+        nonlocal done
+        res = await orig_pop(*args, **kwargs)
+        if res and not done:
+            done = True
+            for c in (bob, alice):
+                assert (await c.delete("/api/v1/matchmaking/queue")).status_code == 204
+            for c in (alice, bob, carol):
+                resp = await c.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
+                assert resp.status_code == 202, resp.text
+        return res
+
+    monkeypatch.setattr(matchmaking, "_pop_live_ticket", pause)
+    await matchmaking.tick(clock_module.now())
+    await matchmaking.tick(clock_module.now())
+
+    alice_game = (await alice.get("/api/v1/me/active-game")).json()["game_id"]
+    bob_game = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+    carol_game = (await carol.get("/api/v1/me/active-game")).json()["game_id"]
+    assert done
+    assert alice_game is not None and alice_game == bob_game
+    assert carol_game is None
+
+
+async def test_worker_crash_before_commit_recovers_after_claim_expiry(alice, bob) -> None:
+    await _queue_both(alice, bob)
+    q_key = _queue_key("3+2")
+    assert await matchmaking._pop_live_ticket(q_key, "3+2") is not None
+    assert await matchmaking._pop_live_ticket(q_key, "3+2") is not None
+
+    await asyncio.sleep(5.2)
+    for c in (alice, bob):
+        assert (await c.get("/api/v1/matchmaking/status")).json()["status"] == "queued"
+
+    await matchmaking.tick(clock_module.now())
+    alice_game = (await alice.get("/api/v1/me/active-game")).json()["game_id"]
+    bob_game = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+    assert alice_game is not None and alice_game == bob_game

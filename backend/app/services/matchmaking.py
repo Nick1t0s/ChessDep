@@ -2,7 +2,7 @@ import logging
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -39,6 +39,20 @@ local function ticket_is_claimed(ticket, claim)
     end
     return claim == '__LEGACY__'
 end
+local function ticket_is_consumed(ticket, current_gen)
+    if not ticket or current_gen < 0 then
+        return false
+    end
+    local sep = string.find(ticket, ':', 1, true)
+    if not sep then
+        return false
+    end
+    local tgen = tonumber(string.sub(ticket, 1, sep - 1))
+    if not tgen then
+        return false
+    end
+    return tgen < current_gen
+end
 """
 
 _ENQUEUE_LUA = (
@@ -48,13 +62,14 @@ local uid = ARGV[1]
 local target_val = ARGV[2]
 local new_ticket = ARGV[3]
 local ttl = tonumber(ARGV[4])
+local current_gen = tonumber(ARGV[5])
 local cur_val = redis.call('GET', KEYS[1])
 if cur_val then
     local cur_q = queue_key_from_val(cur_val)
     local cur_ticket = redis.call('GET', KEYS[2])
     local cur_claim = redis.call('GET', KEYS[3])
     local in_list = redis.call('LPOS', cur_q, uid) ~= false
-    if in_list and not ticket_is_claimed(cur_ticket, cur_claim) then
+    if in_list and not ticket_is_claimed(cur_ticket, cur_claim) and not ticket_is_consumed(cur_ticket, current_gen) then
         if cur_val ~= target_val then
             return 'conflict'
         end
@@ -98,7 +113,13 @@ if not cur_val then
 end
 local uid = ARGV[1]
 local ttl = tonumber(ARGV[2])
+local current_gen = tonumber(ARGV[3])
 local cur_ticket = redis.call('GET', KEYS[2])
+if ticket_is_consumed(cur_ticket, current_gen) then
+    redis.call('LREM', queue_key_from_val(cur_val), 0, uid)
+    redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+    return nil
+end
 local cur_claim = redis.call('GET', KEYS[3])
 redis.call('EXPIRE', KEYS[1], ttl)
 if cur_ticket then
@@ -118,20 +139,28 @@ _POP_LIVE_LUA = """
 local expected_val = ARGV[1]
 local exclude = ARGV[2]
 local claim_ttl = tonumber(ARGV[3])
+local exclude_ticket = ARGV[4]
 while true do
     local uid = redis.call('LPOP', KEYS[1])
     if not uid then
         return nil
     end
-    if exclude == '' or uid ~= exclude then
-        local ukey = 'mm:user:' .. uid
-        if redis.call('GET', ukey) == expected_val then
-            local tkey = 'mm:ticket:' .. uid
-            local ticket = redis.call('GET', tkey)
-            local claim = ticket or '__LEGACY__'
-            redis.call('SET', 'mm:claim:' .. uid, claim, 'EX', claim_ttl)
-            return {uid, ticket or ''}
+    local ukey = 'mm:user:' .. uid
+    local val = redis.call('GET', ukey)
+    local tkey = 'mm:ticket:' .. uid
+    local ticket = redis.call('GET', tkey)
+    if exclude ~= '' and uid == exclude then
+        if val == expected_val and exclude_ticket ~= '__ANY__' then
+            local same_ticket = (exclude_ticket == '' and not ticket) or (exclude_ticket ~= '' and ticket == exclude_ticket)
+            if not same_ticket then
+                redis.call('LPUSH', KEYS[1], uid)
+                return nil
+            end
         end
+    elseif val == expected_val then
+        local claim = ticket or '__LEGACY__'
+        redis.call('SET', 'mm:claim:' .. uid, claim, 'EX', claim_ttl)
+        return {uid, ticket or ''}
     end
 end
 """
@@ -224,6 +253,23 @@ async def _delete_ticket(user_id: int, expected_ticket: object = _UNSET) -> None
     )
 
 
+async def _user_games_count(db: AsyncSession, user_id: int) -> int:
+    white_cnt = await db.scalar(
+        select(func.count()).select_from(Game).where(Game.white_id == user_id)
+    )
+    black_cnt = await db.scalar(
+        select(func.count()).select_from(Game).where(Game.black_id == user_id)
+    )
+    return int(white_cnt or 0) + int(black_cnt or 0)
+
+
+def _ticket_gen(ticket: object) -> int | None:
+    if not isinstance(ticket, str) or ":" not in ticket:
+        return None
+    prefix, _, _ = ticket.partition(":")
+    return int(prefix) if prefix.isdigit() else None
+
+
 async def enqueue(
     db: AsyncSession,
     user,
@@ -247,6 +293,7 @@ async def enqueue(
     active = await db.get(ActivePlayer, user.id)
     if active is not None:
         raise AppError(409, "ALREADY_IN_GAME", "У вас уже есть активная партия")
+    current_gen = await _user_games_count(db, user.id)
     queue_val = _make_user_queue_val(tc, mode)
     q_key = _queue_key(tc, mode)
     res = await redis_client.eval(
@@ -258,8 +305,9 @@ async def enqueue(
         q_key,
         str(user.id),
         queue_val,
-        uuid.uuid4().hex,
+        f"{current_gen}:{uuid.uuid4().hex}",
         str(_QUEUE_TTL_S),
+        str(current_gen),
     )
     if res == "conflict":
         raise AppError(409, "QUEUE_CONFLICT", "Вы уже находитесь в другой очереди")
@@ -286,6 +334,9 @@ async def status(db: AsyncSession, user) -> dict:
             "game_id": str(game.id),
             "mode": game.mode,
         }
+    if not await redis_client.exists(_user_key(user.id)):
+        return {"status": "idle", "time_control": None, "game_id": None, "mode": None}
+    current_gen = await _user_games_count(db, user.id)
     val = await redis_client.eval(
         _STATUS_POLL_LUA,
         3,
@@ -294,6 +345,7 @@ async def status(db: AsyncSession, user) -> dict:
         _claim_key(user.id),
         str(user.id),
         str(_QUEUE_TTL_S),
+        str(current_gen),
     )
     if val is not None:
         tc, mode = _parse_user_queue_val(val)
@@ -302,8 +354,18 @@ async def status(db: AsyncSession, user) -> dict:
 
 
 async def _pop_live_ticket(
-    queue_key: str, tc: str, mode: str = "dep", *, exclude: str | None = None
+    queue_key: str,
+    tc: str,
+    mode: str = "dep",
+    *,
+    exclude: str | None = None,
+    exclude_ticket: object = _UNSET,
 ) -> tuple[str, str | None] | None:
+    exclude_ticket_arg = (
+        "__ANY__"
+        if exclude_ticket is _UNSET
+        else ("" if exclude_ticket is None else str(exclude_ticket))
+    )
     res = await redis_client.eval(
         _POP_LIVE_LUA,
         1,
@@ -311,6 +373,7 @@ async def _pop_live_ticket(
         _make_user_queue_val(tc, mode),
         exclude or "",
         str(_CLAIM_TTL_S),
+        exclude_ticket_arg,
     )
     if not res:
         return None
@@ -407,7 +470,17 @@ async def _match_pair(
                 for uid in sorted((int(a), int(b))):
                     await lock_user_lifecycle(db, uid)
                 a_live = await _is_ticket_live(int(a), tc, mode, a_ticket)
+                if a_live:
+                    a_gen = _ticket_gen(a_ticket)
+                    if a_gen is not None and a_gen < await _user_games_count(db, int(a)):
+                        await _delete_ticket(int(a), a_ticket)
+                        a_live = False
                 b_live = await _is_ticket_live(int(b), tc, mode, b_ticket)
+                if b_live:
+                    b_gen = _ticket_gen(b_ticket)
+                    if b_gen is not None and b_gen < await _user_games_count(db, int(b)):
+                        await _delete_ticket(int(b), b_ticket)
+                        b_live = False
                 if not (a_live and b_live):
                     if b_live:
                         await _requeue_front(queue_key, b, queue_val, b_ticket)
@@ -473,10 +546,13 @@ async def tick(now: datetime) -> None:
                 if popped_a is None:
                     break
                 a, a_ticket = popped_a
-                popped_b = await _pop_live_ticket(queue_key, tc, mode, exclude=a)
+                popped_b = await _pop_live_ticket(
+                    queue_key, tc, mode, exclude=a, exclude_ticket=a_ticket
+                )
                 if popped_b is None:
-                    await _requeue_front(queue_key, a, queue_val, a_ticket)
-                    break
+                    if await _requeue_front(queue_key, a, queue_val, a_ticket):
+                        break
+                    continue
                 b, b_ticket = popped_b
                 await _match_pair(
                     a,
