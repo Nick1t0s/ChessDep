@@ -751,3 +751,44 @@ async def test_worker_crash_before_commit_recovers_after_claim_expiry(alice, bob
     alice_game = (await alice.get("/api/v1/me/active-game")).json()["game_id"]
     bob_game = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
     assert alice_game is not None and alice_game == bob_game
+
+
+@pytest.mark.parametrize("point", ["before_exists", "before_count", "before_lua"])
+async def test_status_returns_match_committed_during_poll(alice, bob, monkeypatch, point) -> None:
+    _, bob_id = await _queue_both(alice, bob)
+    owner, method = {
+        "before_exists": (redis_client, "exists"),
+        "before_count": (matchmaking, "_user_games_count"),
+        "before_lua": (redis_client, "eval"),
+    }[point]
+    original = getattr(owner, method)
+    pending_cleanup = []
+
+    async def defer_delete(user_id, ticket):
+        pending_cleanup.append((user_id, ticket))
+
+    async def match_before_read(*args, **kwargs):
+        # Воркер использует те же методы. Восстанавливаем их перед запуском tick.
+        monkeypatch.setattr(owner, method, original)
+        with monkeypatch.context() as worker:
+            if point == "before_count":
+                # Коммит уже виден в БД, но заявка ещё в Redis.
+                worker.setattr(matchmaking, "_delete_ticket", defer_delete)
+            await matchmaking.tick(clock_module.now())
+        assert bool(await redis_client.exists(_user_key(bob_id))) == (point == "before_count")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, method, match_before_read)
+    response = await bob.get("/api/v1/matchmaking/status")
+    for user_id, ticket in pending_cleanup:
+        await matchmaking._delete_ticket(user_id, ticket)
+
+    game_id = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
+    assert game_id is not None
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "matched",
+        "game_id": game_id,
+        "time_control": "3+2",
+        "mode": "dep",
+    }

@@ -324,8 +324,8 @@ async def dequeue(user) -> None:
     )
 
 
-async def status(db: AsyncSession, user) -> dict:
-    active = await db.get(ActivePlayer, user.id)
+async def _active_game_status(db: AsyncSession, user_id: int) -> dict | None:
+    active = await db.get(ActivePlayer, user_id)
     if active is not None:
         game = await db.get(Game, active.game_id)
         return {
@@ -334,22 +334,32 @@ async def status(db: AsyncSession, user) -> dict:
             "game_id": str(game.id),
             "mode": game.mode,
         }
-    if not await redis_client.exists(_user_key(user.id)):
-        return {"status": "idle", "time_control": None, "game_id": None, "mode": None}
-    current_gen = await _user_games_count(db, user.id)
-    val = await redis_client.eval(
-        _STATUS_POLL_LUA,
-        3,
-        _user_key(user.id),
-        _ticket_key(user.id),
-        _claim_key(user.id),
-        str(user.id),
-        str(_QUEUE_TTL_S),
-        str(current_gen),
-    )
-    if val is not None:
-        tc, mode = _parse_user_queue_val(val)
-        return {"status": "queued", "time_control": tc, "game_id": None, "mode": mode}
+    return None
+
+
+async def status(db: AsyncSession, user) -> dict:
+    matched = await _active_game_status(db, user.id)
+    if matched is not None:
+        return matched
+    if await redis_client.exists(_user_key(user.id)):
+        current_gen = await _user_games_count(db, user.id)
+        val = await redis_client.eval(
+            _STATUS_POLL_LUA,
+            3,
+            _user_key(user.id),
+            _ticket_key(user.id),
+            _claim_key(user.id),
+            str(user.id),
+            str(_QUEUE_TTL_S),
+            str(current_gen),
+        )
+        if val is not None:
+            tc, mode = _parse_user_queue_val(val)
+            return {"status": "queued", "time_control": tc, "game_id": None, "mode": mode}
+    # Между первым чтением и проверкой Redis воркер мог создать партию и убрать заявку.
+    matched = await _active_game_status(db, user.id)
+    if matched is not None:
+        return matched
     return {"status": "idle", "time_control": None, "game_id": None, "mode": None}
 
 
