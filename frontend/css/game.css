@@ -419,6 +419,7 @@
 .p-king .piece-img { display: block; width: 28px; height: 28px; }
 .p-king-img { color: var(--piece-color, var(--text)); }
 .dep-row-glyph.piece-img { width: 28px; height: 28px; }
+.dep-card-glyph.piece-img { width: 32px; height: 32px; object-fit: contain; display: block; }
 .promo-btn .piece-img { width: 40px; height: 40px; }
 
 /* Телефон в альбомной ориентации: доска слева во всю высоту, панели справа, без шапки */

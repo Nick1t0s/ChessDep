@@ -75,6 +75,7 @@ if (login === null || !/^[A-Za-z0-9_-]{3,16}$/.test(login)) {
     ));
 
     let nextBefore = null;
+    let gamesLoading = false;
 
     function gameRow(game) {
       let result;
@@ -98,15 +99,23 @@ if (login === null || !/^[A-Za-z0-9_-]{3,16}$/.test(login)) {
     }
 
     async function loadGames() {
-      const params = new URLSearchParams({ limit: '20' });
-      if (nextBefore !== null) params.set('before', nextBefore);
-      const page = await api('GET', '/users/' + encodeURIComponent(login) + '/games?' + params.toString());
-      for (const game of page.items) gamesBody.appendChild(gameRow(game));
-      if (page.items.length === 0 && gamesBody.children.length === 0) {
-        gamesBody.appendChild(h('tr', null, h('td', null, 'Партий ещё нет'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td')));
+      if (gamesLoading) return;
+      gamesLoading = true;
+      gamesMoreBtn.disabled = true;
+      try {
+        const params = new URLSearchParams({ limit: '20' });
+        if (nextBefore !== null) params.set('before', nextBefore);
+        const page = await api('GET', '/users/' + encodeURIComponent(login) + '/games?' + params.toString());
+        for (const game of page.items) gamesBody.appendChild(gameRow(game));
+        if (page.items.length === 0 && gamesBody.children.length === 0) {
+          gamesBody.appendChild(h('tr', null, h('td', null, 'Партий ещё нет'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td')));
+        }
+        nextBefore = page.next_before;
+        gamesMoreBtn.hidden = nextBefore === null;
+      } finally {
+        gamesLoading = false;
+        gamesMoreBtn.disabled = false;
       }
-      nextBefore = page.next_before;
-      gamesMoreBtn.hidden = nextBefore === null;
     }
 
     gamesMoreBtn.addEventListener('click', () => {

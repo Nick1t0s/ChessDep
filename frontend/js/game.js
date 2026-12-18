@@ -41,7 +41,7 @@ async function main() {
   let depPiece = null;
   let depTarget = null;
   let busy = false;          // собственный запрос в полёте
-  let fxRunning = false;     // идёт анимация депа
+  let fxPending = 0;         // счётчик активных/ожидающих анимаций депа
   let endShown = false;
   let endTimer = null;
   let gameOverInfo = null;
@@ -51,6 +51,7 @@ async function main() {
   let forbidden = false;
   let firstStateSeen = false;
   let viewing = null;        // просматриваемое событие (история ходов) или null
+  let eventsChain = Promise.resolve();
 
   let rematchPollTimer = null;
   let rematchInFlight = false;
@@ -230,7 +231,12 @@ async function main() {
     depPanel.hidden = isClassic || spectator || mode === 'idle';
     drawBanner.hidden = spectator
       || !(state.draw_offer_by !== null && state.draw_offer_by !== state.you && state.status === 'active');
-    btnAbort.hidden = spectator || !(state.status === 'active' && state.ply < 2);
+    btnAbort.hidden = spectator || !(
+      state.status === 'active'
+      && state.ply < 2
+      && (state.deps?.white_used ?? 0) === 0
+      && (state.deps?.black_used ?? 0) === 0
+    );
 
     if (spectator) {
       if (state.status !== 'active' && !endShown) scheduleEnd();
@@ -354,6 +360,11 @@ async function main() {
   function showEnd(info) {
     if (endShown) return;
     if (info === null && gameOverInfo !== null) info = gameOverInfo;
+    if (info === null && !isSpectator()) {
+      api('GET', '/me', undefined, { redirectOn401: false })
+        .then((meFresh) => { if (meFresh) setBalance(meFresh.balance); })
+        .catch(() => {});
+    }
     endShown = true;
     clearEndTimer();
     updateCheckBanner();
@@ -531,7 +542,7 @@ async function main() {
   function clockTick() {
     if (state === null) return;
     // Во время анимации депа часы стоят: сервер даёт депающему паузу (DEP_CLOCK_PAUSE_MS).
-    if (fxRunning) return;
+    if (fxPending > 0) return;
     const clocks = state.clocks;
     const delta = performance.now() - receivedAt;
     for (const color of ['white', 'black']) {
@@ -566,12 +577,12 @@ async function main() {
   function depClickable() {
     if (viewing !== null || isSpectator()) return false;
     if ((state?.mode ?? 'dep') === 'classic') return false;
-    if (state === null || mode !== 'idle' || busy || fxRunning || forbidden) return false;
+    if (state === null || mode !== 'idle' || busy || fxPending > 0 || forbidden) return false;
     return depBlockedReason() === null;
   }
 
   function actionClickable() {
-    return state !== null && state.status === 'active' && !busy && !fxRunning && !forbidden;
+    return state !== null && state.status === 'active' && !busy && fxPending === 0 && !forbidden;
   }
 
   function updateButtons() {
@@ -591,7 +602,7 @@ async function main() {
         : ' · осталось ' + (state.deps.limit - myDepsUsed());
     }
     const available = state !== null && state.status === 'active';
-    btnDraw.disabled = !available || busy || fxRunning || forbidden
+    btnDraw.disabled = !available || busy || fxPending > 0 || forbidden
       || (state !== null && state.draw_offer_by === state.you);
     if (state !== null && state.draw_offer_by === state.you) btnDraw.textContent = 'Ничья предложена';
     else btnDraw.textContent = 'Предложить ничью';
@@ -651,6 +662,7 @@ async function main() {
   }
 
   function chooseDepPiece(square) {
+    if (viewing !== null) return;
     depPiece = depOptions?.pieces?.find((p) => p.square === square) ?? null;
     if (depPiece === null) {
       cancelDep();
@@ -777,7 +789,7 @@ async function main() {
     const p = pieceObj ?? depPiece;
     const t = targetObj ?? depTarget;
     if (!p || !t || !t.allowed) return;
-    if (busy || fxRunning || forbidden) return;
+    if (busy || fxPending > 0 || forbidden) return;
     if (!state || state.status !== 'active' || state.turn !== state.you) return;
     if (state.deps.used_this_turn || myDepsUsed() >= state.deps.limit) return;
 
@@ -787,7 +799,7 @@ async function main() {
 
     cancelDep();
     busy = true;
-    fxRunning = true;
+    fxPending += 1;
     updateButtons();
 
     enqueue(async () => {
@@ -803,7 +815,7 @@ async function main() {
         toast(e.message, 'error');
         if (e.code === 'VERSION_CONFLICT') await refreshState();
       } finally {
-        fxRunning = false;
+        fxPending = Math.max(0, fxPending - 1);
         busy = false;
         updateButtons();
       }
@@ -815,7 +827,7 @@ async function main() {
     if (state === null || forbidden) return false;
     if (state.status !== 'active') return false;
     if (state.turn !== state.you) return false;
-    if (busy || fxRunning) return false;
+    if (busy || fxPending > 0) return false;
     return true;
   }
 
@@ -823,7 +835,7 @@ async function main() {
     if (viewing !== null) return false;
     if (isSpectator()) return false;
     if (mode !== 'idle') return false;
-    if (busy || fxRunning || forbidden) return false;
+    if (busy || fxPending > 0 || forbidden) return false;
     if (state === null || state.status !== 'active') return false;
     if (state.turn !== state.you) return false;
     if (!square || typeof square !== 'string') return false;
@@ -986,9 +998,11 @@ async function main() {
   // ---- история ходов: просмотр позиции ----
   function viewEvent(ev) {
     if (state === null || ev === null || typeof ev !== 'object' || typeof ev.seq !== 'number') return;
+    if (mode !== 'idle') cancelDep();
     viewing = ev;
     moves.select(ev.seq);
-    viewBannerText.textContent = 'Просмотр позиции · ход ' + (Math.floor((ev.ply - 1) / 2) + 1);
+    const moveNum = ev.kind === 'dep' ? Math.floor(ev.ply / 2) + 1 : Math.floor((ev.ply - 1) / 2) + 1;
+    viewBannerText.textContent = 'Просмотр позиции · ход ' + moveNum;
     viewBanner.hidden = false;
     updateCheckBanner();
     updateButtons();
@@ -1005,17 +1019,20 @@ async function main() {
     boardRender();
   }
 
-  async function loadEvents(after) {
-    const path = after
-      ? '/games/' + id + '/events?after_seq=' + moves.lastSeq()
-      : '/games/' + id + '/events';
-    try {
-      const res = await api('GET', path);
-      if (after) moves.appendEvents(res.events);
-      else moves.setEvents(res.events);
-    } catch (e) {
-      console.error(e);
-    }
+  function loadEvents(after) {
+    eventsChain = eventsChain.then(async () => {
+      const path = after
+        ? '/games/' + id + '/events?after_seq=' + moves.lastSeq()
+        : '/games/' + id + '/events';
+      try {
+        const res = await api('GET', path);
+        if (after) moves.appendEvents(res.events);
+        else moves.setEvents(res.events);
+      } catch (e) {
+        console.error(e);
+      }
+    });
+    return eventsChain;
   }
 
   // ---- WS ----
@@ -1024,14 +1041,14 @@ async function main() {
       enqueue(() => applyState(msg.data));
     } else if (msg.type === 'dep') {
       const data = msg.data;
-      if (data && data.by !== (state?.you ?? null)) {
-        fxRunning = true;
+      if (data && data.by !== (state?.you ?? null) && viewing === null) {
+        fxPending += 1;
         updateButtons();
         enqueue(async () => {
           try {
-            await playDep(boardApi, data, { mine: false });
+            if (viewing === null) await playDep(boardApi, data, { mine: false });
           } finally {
-            fxRunning = false;
+            fxPending = Math.max(0, fxPending - 1);
             updateButtons();
           }
         });
@@ -1048,6 +1065,7 @@ async function main() {
       forbidden = false;
       connIndicator.hidden = true;
       updateButtons();
+      chat.load();
     } else if (status === 'reconnecting') {
       connIndicator.hidden = false;
       connIndicator.textContent = 'Соединение потеряно, переподключаемся…';

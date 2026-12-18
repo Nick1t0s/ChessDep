@@ -114,6 +114,7 @@ async function handleAction(container, item, action, onUpdate) {
   for (const b of btns) b.disabled = true;
 
   try {
+    const wasUnread = !item.read;
     const res = await api('POST', `/notifications/${item.id}/action`, { action });
     const finalStatus = (res && res.status) || (action === 'accept' ? 'accepted' : 'declined');
     item.action_state = finalStatus;
@@ -132,9 +133,11 @@ async function handleAction(container, item, action, onUpdate) {
     renderInto(container, item, onUpdate);
 
     if (typeof onUpdate === 'function') {
-      onUpdate(res, item);
+      onUpdate(res, item, { wasUnread });
     }
-    window.dispatchEvent(new CustomEvent('chessdep:notifications-updated'));
+    window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', {
+      detail: { itemId: item.id, read: true },
+    }));
   } catch (err) {
     toast((err && err.message) || 'Ошибка обработки действия', 'error');
     for (const b of btns) b.disabled = false;

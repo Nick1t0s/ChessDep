@@ -75,10 +75,17 @@ if (mineTab !== null) mineTab.addEventListener('click', () => setView('mine'));
 let mode = 'feed';
 let page = 1;
 let total = 0;
+let feedSeq = 0;
+let mineSeq = 0;
+let feedLoading = false;
+let buyBusy = false;
 
 setView('feed');
 
 async function loadFeed() {
+  const seq = ++feedSeq;
+  feedLoading = true;
+  renderPager();
   const params = new URLSearchParams();
   params.set('page', String(page));
   params.set('limit', '20');
@@ -87,17 +94,24 @@ async function loadFeed() {
   if (raritySel.value) params.set('rarity', raritySel.value);
   if (sideSel.value) params.set('side', sideSel.value);
   if (pieceSel.value) params.set('piece_type', pieceSel.value);
-  clear(feedGrid);
   try {
     const out = await api('GET', '/market?' + params.toString());
+    if (seq !== feedSeq) return;
     total = out.total;
+    const pages = Math.max(1, Math.ceil(total / 20));
+    if (page > pages) page = pages;
     totalLine.textContent = 'Найдено: ' + String(total);
+    clear(feedGrid);
     for (const l of out.items) {
       feedGrid.appendChild(lotCard(l));
     }
-    renderPager();
   } catch (e) {
-    toast(e.message, 'error');
+    if (seq === feedSeq) toast(e.message, 'error');
+  } finally {
+    if (seq === feedSeq) {
+      feedLoading = false;
+      renderPager();
+    }
   }
 }
 
@@ -108,7 +122,7 @@ function lotCard(l) {
   );
   if (me !== null && !l.mine) {
     const buyBtn = h('button', { type: 'button', class: 'btn btn-gold btn-sm' }, 'Купить');
-    buyBtn.addEventListener('click', () => buyListing(l));
+    buyBtn.addEventListener('click', () => buyListing(l, buyBtn));
     row.appendChild(buyBtn);
   }
   if (l.item.kind === 'case') {
@@ -130,24 +144,29 @@ function lotCard(l) {
 function renderPager() {
   clear(pager);
   const pages = Math.max(1, Math.ceil(total / 20));
-  const prev = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: page <= 1 }, 'Назад');
-  const next = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: page >= pages }, 'Вперёд');
+  const prev = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: feedLoading || page <= 1 }, 'Назад');
+  const next = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: feedLoading || page >= pages }, 'Вперёд');
   prev.addEventListener('click', () => {
+    if (feedLoading || page <= 1) return;
     page -= 1;
     loadFeed();
   });
   next.addEventListener('click', () => {
+    if (feedLoading || page >= pages) return;
     page += 1;
     loadFeed();
   });
   pager.append(prev, h('span', {}, String(page) + ' / ' + String(pages)), next);
 }
 
-async function buyListing(l) {
-  const name = l.item.kind === 'case' ? l.item.case.name : l.item.def.name;
-  const ok = await confirmModal('Покупка', name + ' за ' + fmtCrystals(l.price), 'Купить', 'gold');
-  if (!ok) return;
+async function buyListing(l, btn) {
+  if (buyBusy || (btn && btn.disabled)) return;
+  buyBusy = true;
+  if (btn) btn.disabled = true;
   try {
+    const name = l.item.kind === 'case' ? l.item.case.name : l.item.def.name;
+    const ok = await confirmModal('Покупка', name + ' за ' + fmtCrystals(l.price), 'Купить', 'gold');
+    if (!ok) return;
     await api('POST', '/market/listings/' + String(l.id) + '/buy');
     toast('Куплено', 'success');
     const fresh = await api('GET', '/me');
@@ -155,20 +174,25 @@ async function buyListing(l) {
     await loadFeed();
   } catch (e) {
     toast(e.message, 'error');
+  } finally {
+    buyBusy = false;
+    if (btn) btn.disabled = false;
   }
 }
 
 async function loadMine() {
-  clear(mineGrid);
+  const seq = ++mineSeq;
   mineEmpty.hidden = true;
   try {
     const listings = await api('GET', '/me/listings?status=' + encodeURIComponent(mineSel.value));
+    if (seq !== mineSeq) return;
+    clear(mineGrid);
     for (const l of listings) {
       mineGrid.appendChild(myLotCard(l));
     }
     mineEmpty.hidden = listings.length > 0;
   } catch (e) {
-    toast(e.message, 'error');
+    if (seq === mineSeq) toast(e.message, 'error');
   }
 }
 
@@ -179,7 +203,7 @@ function myLotCard(l) {
   );
   if (l.status === 'active') {
     const cancelBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, 'Снять');
-    cancelBtn.addEventListener('click', () => cancelListing(l));
+    cancelBtn.addEventListener('click', () => cancelListing(l, cancelBtn));
     row.appendChild(cancelBtn);
   }
   if (l.item.kind === 'case') {
@@ -192,13 +216,16 @@ function myLotCard(l) {
   });
 }
 
-async function cancelListing(l) {
+async function cancelListing(l, btn) {
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
   try {
     await api('DELETE', '/market/listings/' + String(l.id));
     toast('Лот снят', 'info');
     await loadMine();
   } catch (e) {
     toast(e.message, 'error');
+    if (btn) btn.disabled = false;
   }
 }
 

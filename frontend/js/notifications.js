@@ -221,8 +221,8 @@ function renderNotificationItem(item) {
 
   // Actionable notification buttons (accept/decline/status/open game)
   const actionControls = createNotificationActions(item, {
-    onUpdate: () => {
-      unreadCount = Math.max(0, unreadCount - 1);
+    onUpdate: (_res, _item, meta) => {
+      if (meta?.wasUnread) unreadCount = Math.max(0, unreadCount - 1);
       updateHeaderState();
       renderList();
     },
@@ -341,6 +341,29 @@ function onPageCleanup() {
   document.removeEventListener('visibilitychange', onFocusRefresh);
   window.removeEventListener('pagehide', onPageCleanup);
   window.removeEventListener('chessdep:notifications-polled', onNotificationsPolled);
+  window.removeEventListener('chessdep:notifications-updated', onNotificationsUpdated);
+}
+
+function onNotificationsUpdated(event) {
+  if (loading || markingAll) return;
+  const detail = event?.detail || {};
+  if (detail.readAll) {
+    for (const it of items) it.read = true;
+    unreadCount = 0;
+    renderList();
+    return;
+  }
+  if (detail.itemId !== undefined) {
+    const found = items.find((it) => it.id === detail.itemId);
+    if (found && detail.read) found.read = true;
+    if (typeof detail.count === 'number') unreadCount = detail.count;
+    renderList();
+    return;
+  }
+  if (typeof detail.count === 'number') {
+    unreadCount = detail.count;
+    updateHeaderState();
+  }
 }
 
 function onNotificationsPolled(event) {
@@ -357,6 +380,7 @@ window.addEventListener('focus', onFocusRefresh);
 document.addEventListener('visibilitychange', onFocusRefresh);
 window.addEventListener('pagehide', onPageCleanup);
 window.addEventListener('chessdep:notifications-polled', onNotificationsPolled);
+window.addEventListener('chessdep:notifications-updated', onNotificationsUpdated);
 
 function formatDateTime(iso) {
   if (!iso) return '';

@@ -65,14 +65,24 @@ export function createChat(container, { gameId, canWrite }) {
   function showMessage(m) {
     if (!m || m.id === undefined || m.id === null || shown.has(m.id)) return false;
     shown.add(m.id);
-    const row = h('div', { class: 'chat-msg role-' + m.role },
+    const msgId = Number(m.id);
+    const row = h('div', { class: 'chat-msg role-' + m.role, 'data-msg-id': String(msgId) },
       h('span', { class: 'chat-time' },
         new Date(m.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })),
       h('b', { class: 'chat-login' }, m.login),
       h('span', { class: 'chat-role' }, ROLE_RU[m.role] ?? 'зритель'),
       h('span', { class: 'chat-body' }, m.body),
     );
-    list.appendChild(row);
+    let inserted = false;
+    for (const child of list.children) {
+      const childId = Number(child.dataset.msgId);
+      if (Number.isFinite(childId) && childId > msgId) {
+        list.insertBefore(row, child);
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) list.appendChild(row);
     return true;
   }
 

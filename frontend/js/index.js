@@ -167,7 +167,11 @@ if (activeGame?.game_id) {
 }
 
 // ---------- 2. играть онлайн ----------
+let searchSeq = 0;
+let pollInFlight = false;
+
 function stopSearch(pollCancelToast) {
+  searchSeq += 1;
   if (searchTimer === null) return;
   clearInterval(searchTimer);
   searchTimer = null;
@@ -191,6 +195,7 @@ async function leaveQueue() {
 
 function enterSearch(tc, mode = null) {
   if (searchTimer !== null) return;
+  const mySeq = ++searchSeq;
   searchTc = tc;
   searchMode = mode || getSelectedMode();
   searchStartedAt = Date.now();
@@ -207,8 +212,11 @@ function enterSearch(tc, mode = null) {
 
   searchTimer = setInterval(async () => {
     updateSearchLine();
+    if (pollInFlight) return;
+    pollInFlight = true;
     try {
       const status = await api('GET', '/matchmaking/status');
+      if (mySeq !== searchSeq || searchTimer === null) return;
       if (status.status === 'matched' && status.game_id) {
         location.href = '/game.html?id=' + encodeURIComponent(status.game_id);
       } else if (status.status === 'idle') {
@@ -221,6 +229,8 @@ function enterSearch(tc, mode = null) {
       }
     } catch {
       /* сеть моргнула — продолжим на следующем тике */
+    } finally {
+      pollInFlight = false;
     }
   }, 1000);
 }
@@ -229,13 +239,21 @@ cancelSearch.addEventListener('click', async () => {
   if (isCancellingSearch || !searching()) return;
   isCancellingSearch = true;
   cancelSearch.disabled = true;
+  searchSeq += 1;
+  if (searchTimer !== null) {
+    clearInterval(searchTimer);
+    searchTimer = null;
+  }
   updateLobbyControlsState();
   try {
     await api('DELETE', '/matchmaking/queue');
     stopSearch(false);
+    searchBox.hidden = true;
+    window.removeEventListener('pagehide', leaveQueue);
     toast('Поиск отменён', 'info');
   } catch (e) {
     toast(e.message || 'Ошибка отмены поиска', 'error');
+    if (searchTimer === null && !searchBox.hidden) enterSearch(searchTc, searchMode);
   } finally {
     isCancellingSearch = false;
     cancelSearch.disabled = false;
@@ -370,7 +388,7 @@ function renderFriendInvite(invite) {
   const currentModeTitle = modeName(activeInviteMode);
   const inviteHeader = h('div', { class: 'invite-mode-info' },
     h('span', { class: 'invite-mode-badge' }, currentModeTitle),
-    h('span', { class: 'mono note' }, ' · ' + (invite.time_control || '')),
+    invite.time_control ? h('span', { class: 'mono note' }, ' · ' + invite.time_control) : null,
   );
 
   copy.addEventListener('click', async () => {

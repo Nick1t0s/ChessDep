@@ -55,6 +55,9 @@ export function h(tag, attrs = {}, ...children) {
 
 function setHref(el, value) {
   if (typeof value !== 'string') throw new Error('h(): href должен быть строкой');
+  if (value.includes('\\') || /[\x00-\x1f\x7f]/.test(value)) {
+    throw new Error('h(): недопустимые символы в href');
+  }
   const ok = (value.startsWith('/') && !value.startsWith('//')) || value.startsWith('#');
   if (!ok) throw new Error('h(): href разрешён только относительный');
   el.setAttribute('href', value);

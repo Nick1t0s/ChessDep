@@ -33,21 +33,26 @@ if (me && me.role !== 'admin') {
   main.append(tabsRow, container);
 
   let current = null;
+  let tabSeq = 0;
 
   async function openTab(key) {
     if (current === key) return;
     current = key;
+    const seq = ++tabSeq;
     const tab = TABS.find(t => t.key === key);
     for (const [k, btn] of buttons) {
       btn.className = k === key ? 'btn btn-gold btn-sm' : 'btn btn-ghost btn-sm';
     }
+    const sub = h('div');
     clear(container);
+    container.appendChild(sub);
     location.hash = key;
     try {
       const mod = await import(tab.path);
-      await mod[tab.fn](container);
+      if (seq !== tabSeq) return;
+      await mod[tab.fn](sub);
     } catch (e) {
-      toast(e.message, 'error');
+      if (seq === tabSeq) toast(e.message, 'error');
     }
   }
 

@@ -339,8 +339,10 @@ export function createBoard(
   setOrientation(currentOrientation);
 
   function setOrientation(color) {
+    const next = color === 'black' ? 'black' : 'white';
+    if (next === currentOrientation && board.childElementCount === 64) return;
     cleanupDrag({ suppress: currentPointerId !== null });
-    currentOrientation = color === 'black' ? 'black' : 'white';
+    currentOrientation = next;
     clear(board);
     clear(ranksCol);
     clear(filesRow);
@@ -394,6 +396,8 @@ export function createBoard(
       btn.appendChild(fresh);
     } else if (current.dataset.key !== fresh.dataset.key) {
       current.replaceWith(fresh);
+    } else {
+      current.classList.remove('crack', 'burn-out', 'newpop');
     }
     btn.classList.toggle('side-white', color === 'white');
     btn.classList.toggle('side-black', color === 'black');

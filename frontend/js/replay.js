@@ -48,12 +48,19 @@ async function main() {
 
   mainEl.appendChild(h('div', { class: 'rp-layout' }, boardHolder, h('div', {}, movesCard, chatCard)));
 
+  let game = null;
+  let positions = [];
+  let moves = null;
+  let orientation = 'white';
+  let idx = 0;
+  let ready = false;
+
   const board = createBoard(boardBox, {});
-  btnStart.addEventListener('click', () => go(0));
-  btnPrev.addEventListener('click', () => go(idx - 1));
-  btnNext.addEventListener('click', () => go(idx + 1));
-  btnEnd.addEventListener('click', () => go(positions.length - 1));
-  btnFlip.addEventListener('click', flip);
+  btnStart.addEventListener('click', () => { if (ready) go(0); });
+  btnPrev.addEventListener('click', () => { if (ready) go(idx - 1); });
+  btnNext.addEventListener('click', () => { if (ready) go(idx + 1); });
+  btnEnd.addEventListener('click', () => { if (ready) go(positions.length - 1); });
+  btnFlip.addEventListener('click', () => { if (ready) flip(); });
   document.addEventListener('keydown', onKeydown);
 
   // ---- загрузка ----
@@ -65,12 +72,12 @@ async function main() {
     infoEl.textContent = 'Партия недоступна';
     return;
   }
-  const game = data.game;
+  game = data.game;
   const events = [...(data.events ?? [])].sort((a, b) => a.seq - b.seq);
 
   renderHead(game);
 
-  const positions = [{
+  positions = [{
     board: game.initial_board,
     check_square: null,
     last_action: null,
@@ -86,7 +93,7 @@ async function main() {
     });
   }
 
-  const moves = createMoveList(movesBox, {
+  moves = createMoveList(movesBox, {
     onSelect: (ev) => {
       const i = positions.findIndex((p) => p.ev !== null && p.ev.seq === ev.seq);
       if (i >= 0) go(i);
@@ -97,8 +104,9 @@ async function main() {
   const chat = createChat(chatBox, { gameId: id, canWrite: false });
   chat.load();
 
-  let orientation = 'white';
-  let idx = positions.length - 1;
+  orientation = 'white';
+  idx = positions.length - 1;
+  ready = true;
   go(idx);
 
   // ---- функции ----
@@ -159,16 +167,17 @@ async function main() {
     }
     if (ev.kind === 'dep') {
       const p = ev.payload ?? {};
-      infoEl.textContent = 'Ход ' + moveNo(ev.ply) + ' · Деп: ' + PIECE_NAME_RU[p.from] + ' → ' + PIECE_NAME_RU[p.to]
+      infoEl.textContent = 'Ход ' + moveNo(ev) + ' · Деп: ' + PIECE_NAME_RU[p.from] + ' → ' + PIECE_NAME_RU[p.to]
         + ' · шанс ' + (p.chance * 100).toFixed(2) + '% · ' + (p.success ? 'успех' : 'провал');
       return;
     }
-    infoEl.textContent = 'Ход ' + moveNo(ev.ply);
+    infoEl.textContent = 'Ход ' + moveNo(ev);
   }
 
-  // Номер полного хода, как в game.js: полуходы 1 и 2 — ход 1.
-  function moveNo(ply) {
-    return Math.floor((ply - 1) / 2) + 1;
+  // Номер полного хода: у хода ply уже увеличен (1,2 -> 1), у депа ещё до хода (0,1 -> 1).
+  function moveNo(ev) {
+    if (ev.kind === 'dep') return Math.floor(ev.ply / 2) + 1;
+    return Math.floor((ev.ply - 1) / 2) + 1;
   }
 
   function clearInfo() {
@@ -182,6 +191,7 @@ async function main() {
   }
 
   function onKeydown(e) {
+    if (!ready) return;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
       go(idx - 1);

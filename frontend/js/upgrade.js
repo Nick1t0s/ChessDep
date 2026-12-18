@@ -126,7 +126,9 @@ function toggleItem(id) {
     selected.add(id);
   }
   if (selected.size === 0) target = null;
-  if (target !== null && selected.size > 0 && target.set.code !== selectedSetCode()) target = null;
+  if (target !== null && selected.size > 0 && (target.set.code !== selectedSetCode() || target.value <= sumValue())) {
+    target = null;
+  }
   renderInventory();
   renderTargets();
   refreshPreview();

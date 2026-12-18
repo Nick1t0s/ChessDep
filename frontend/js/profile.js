@@ -104,6 +104,7 @@ const gamesCard = h('div', { class: 'card' },
 );
 
 let nextBefore = null;
+let gamesLoading = false;
 
 function gameRow(game) {
   let result;
@@ -125,15 +126,23 @@ function gameRow(game) {
 }
 
 async function loadGames() {
-  const params = new URLSearchParams({ limit: '20' });
-  if (nextBefore !== null) params.set('before', nextBefore);
-  const page = await api('GET', '/me/games?' + params.toString());
-  for (const game of page.items) gamesBody.appendChild(gameRow(game));
-  if (page.items.length === 0 && gamesBody.children.length === 0) {
-    gamesBody.appendChild(h('tr', null, h('td', null, 'Партий ещё не было'), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, '')));
+  if (gamesLoading) return;
+  gamesLoading = true;
+  gamesMoreBtn.disabled = true;
+  try {
+    const params = new URLSearchParams({ limit: '20' });
+    if (nextBefore !== null) params.set('before', nextBefore);
+    const page = await api('GET', '/me/games?' + params.toString());
+    for (const game of page.items) gamesBody.appendChild(gameRow(game));
+    if (page.items.length === 0 && gamesBody.children.length === 0) {
+      gamesBody.appendChild(h('tr', null, h('td', null, 'Партий ещё не было'), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, '')));
+    }
+    nextBefore = page.next_before;
+    gamesMoreBtn.hidden = nextBefore === null;
+  } finally {
+    gamesLoading = false;
+    gamesMoreBtn.disabled = false;
   }
-  nextBefore = page.next_before;
-  gamesMoreBtn.hidden = nextBefore === null;
 }
 
 gamesMoreBtn.addEventListener('click', () => {
@@ -160,6 +169,7 @@ const ledgerCard = h('div', { class: 'card' },
 );
 
 let nextCursor = null;
+let ledgerLoading = false;
 
 function ledgerRow(entry) {
   const amount = (entry.delta > 0 ? '+' : '') + String(entry.delta) + ' ◈';
@@ -172,12 +182,20 @@ function ledgerRow(entry) {
 }
 
 async function loadLedger() {
-  const params = new URLSearchParams({ limit: '20' });
-  if (nextCursor !== null) params.set('cursor', String(nextCursor));
-  const page = await api('GET', '/me/ledger?' + params.toString());
-  for (const entry of page.items) ledgerBody.appendChild(ledgerRow(entry));
-  nextCursor = page.next_cursor;
-  ledgerMoreBtn.hidden = nextCursor === null;
+  if (ledgerLoading) return;
+  ledgerLoading = true;
+  ledgerMoreBtn.disabled = true;
+  try {
+    const params = new URLSearchParams({ limit: '20' });
+    if (nextCursor !== null) params.set('cursor', String(nextCursor));
+    const page = await api('GET', '/me/ledger?' + params.toString());
+    for (const entry of page.items) ledgerBody.appendChild(ledgerRow(entry));
+    nextCursor = page.next_cursor;
+    ledgerMoreBtn.hidden = nextCursor === null;
+  } finally {
+    ledgerLoading = false;
+    ledgerMoreBtn.disabled = false;
+  }
 }
 
 ledgerMoreBtn.addEventListener('click', () => {

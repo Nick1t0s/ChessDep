@@ -29,9 +29,11 @@ if (!CODE_RE.test(code)) {
       noteEl.textContent = e.message;
       noteEl.classList.add('show');
       if (e.code === 'ALREADY_IN_GAME') {
+        let ownActive = false;
         try {
           const active = await api('GET', '/me/active-game');
           if (active?.game_id) {
+            ownActive = true;
             card.appendChild(h('a', {
               href: '/game.html?id=' + encodeURIComponent(active.game_id),
               class: 'btn btn-ghost btn-block',
@@ -40,6 +42,7 @@ if (!CODE_RE.test(code)) {
         } catch {
           /* не нашли свою партию — остаётся только сообщение */
         }
+        if (!ownActive) acceptBtn.disabled = false;
       } else {
         acceptBtn.disabled = false;
       }

@@ -146,7 +146,9 @@ export function createFriendPicker({ onSelect, searchAll = true, selectedId = nu
           if (typeof onSelect === 'function') onSelect(selectedUser);
         }
       }
-      applyLocalFilter(currentQuery);
+      if (!(searchAll && currentQuery.trim().length >= 2)) {
+        applyLocalFilter(currentQuery);
+      }
     } catch (err) {
       loadError = err.message || 'Не удалось загрузить список друзей';
     } finally {

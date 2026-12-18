@@ -20,10 +20,15 @@ function ensure() {
   document.body.appendChild(overlay);
 }
 
-export function openModal({ title, titleAnim = 'pop', body, actions, dismissible = true }) {
+export function openModal({ title, titleAnim = 'pop', body, actions, dismissible = true, onDismiss = null }) {
   ensure();
-  if (active !== null) active = null;
-  active = { dismissible };
+  if (active !== null) {
+    const prev = active;
+    active = null;
+    if (prev.onDismiss) prev.onDismiss();
+  }
+  const session = { dismissible, onDismiss, settled: false };
+  active = session;
 
   while (modal.firstChild) modal.firstChild.remove();
   modal.className = 'modal' + (titleAnim === 'shake' ? ' shake' : '');
@@ -38,14 +43,28 @@ export function openModal({ title, titleAnim = 'pop', body, actions, dismissible
   if (actions && actions.length) {
     const row = document.createElement('div');
     row.className = 'm-btnrow';
+    const actionButtons = [];
+    let busy = false;
     for (const action of actions) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn btn-' + (action.kind || 'ghost');
       btn.textContent = action.label;
-      btn.addEventListener('click', () => {
-        const proceed = action.onClick ? action.onClick() : undefined;
-        if (proceed !== false) close();
+      actionButtons.push(btn);
+      btn.addEventListener('click', async () => {
+        if (busy || active !== session) return;
+        busy = true;
+        for (const b of actionButtons) b.disabled = true;
+        try {
+          const proceed = action.onClick ? await action.onClick() : undefined;
+          if (active === session && proceed !== false) {
+            session.settled = true;
+            close();
+          }
+        } finally {
+          busy = false;
+          for (const b of actionButtons) b.disabled = false;
+        }
       });
       row.appendChild(btn);
     }
@@ -70,8 +89,10 @@ export function openModal({ title, titleAnim = 'pop', body, actions, dismissible
 
 export function close() {
   if (overlay === null) return;
+  const prev = active;
   overlay.classList.remove('open');
   active = null;
+  if (prev && !prev.settled && prev.onDismiss) prev.onDismiss();
 }
 
 export function confirmModal(title, text, okLabel, kind = 'gold') {
@@ -79,14 +100,21 @@ export function confirmModal(title, text, okLabel, kind = 'gold') {
   body.className = 'm-text';
   body.textContent = text;
   return new Promise((resolve) => {
+    let resolved = false;
+    const finish = (val) => {
+      if (resolved) return;
+      resolved = true;
+      resolve(val);
+    };
     openModal({
       title,
       titleAnim: 'none',
       body,
       dismissible: true,
+      onDismiss: () => finish(false),
       actions: [
-        { label: 'Отмена', kind: 'ghost', onClick: () => resolve(false) },
-        { label: okLabel, kind, onClick: () => resolve(true) },
+        { label: 'Отмена', kind: 'ghost', onClick: () => finish(false) },
+        { label: okLabel, kind, onClick: () => finish(true) },
       ],
     });
   });

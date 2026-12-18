@@ -76,7 +76,7 @@ async function loadLoadout() {
   clear(whiteSlots);
   clear(blackSlots);
   clear(boardSlots);
-  invWarning.hidden = !loadout.complete;
+  invWarning.hidden = Boolean(loadout.complete);
   for (const slot of WHITE_SLOTS) whiteSlots.appendChild(slotEl(slot, loadout[slot]));
   for (const slot of BLACK_SLOTS) blackSlots.appendChild(slotEl(slot, loadout[slot]));
   for (const slot of ['board']) boardSlots.appendChild(slotEl(slot, loadout[slot]));
@@ -85,13 +85,12 @@ async function loadLoadout() {
 function slotEl(slot, item) {
   let content;
   if (item) {
-    content = invItemCard(item, {
-      extra: h('button', {
-        type: 'button',
-        class: 'btn btn-ghost btn-sm',
-        onClick: () => unequip(slot),
-      }, 'Снять'),
-    });
+    const btn = h('button', {
+      type: 'button',
+      class: 'btn btn-ghost btn-sm',
+    }, 'Снять');
+    btn.addEventListener('click', () => unequip(slot, btn));
+    content = invItemCard(item, { extra: btn });
   } else {
     content = h('div', { class: 'slot-empty' }, 'Пусто');
   }
@@ -101,17 +100,23 @@ function slotEl(slot, item) {
   );
 }
 
-async function unequip(slot) {
+async function unequip(slot, btn) {
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
   try {
     await api('PUT', '/loadout/' + slot, { inventory_item_id: null });
     toast('Готово', 'success');
     await loadAll();
   } catch (e) {
     toast(e.message, 'error');
+    if (btn) btn.disabled = false;
   }
 }
 
+let itemsSeq = 0;
+
 async function loadItems() {
+  const seq = ++itemsSeq;
   const params = new URLSearchParams({ sort });
   if (kindSelect.value) params.set('kind', kindSelect.value);
   let items;
@@ -121,6 +126,7 @@ async function loadItems() {
     toast(e.message, 'error');
     return;
   }
+  if (seq !== itemsSeq) return;
   clear(grid);
   for (const item of items) {
     const badge = item.status === 'listed' ? 'На маркете' : (item.equipped_slot ? 'Надето' : undefined);
@@ -138,7 +144,9 @@ async function loadItems() {
 function itemActions(item) {
   const box = h('div', { class: 'item-actions' });
   const act = (label, fn) => {
-    box.appendChild(h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onClick: fn }, label));
+    const btn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, label);
+    btn.addEventListener('click', () => fn(btn));
+    box.appendChild(btn);
   };
   if (item.status === 'owned') {
     if (item.kind === 'case') {
@@ -146,18 +154,20 @@ function itemActions(item) {
         location.href = '/case.html?item=' + encodeURIComponent(item.id);
       });
     }
-    if (item.kind === 'skin' && !item.equipped_slot) act('Надеть', () => equip(item));
+    if (item.kind === 'skin' && !item.equipped_slot) act('Надеть', (btn) => equip(item, btn));
     if (!item.bound) {
       act('Продать', () => sellModal(item));
       act('Подарить', () => giftModal(item));
     }
   } else if (item.status === 'listed') {
-    act('Снять с продажи', () => unlist(item));
+    act('Снять с продажи', (btn) => unlist(item, btn));
   }
   return box;
 }
 
-async function equip(item) {
+async function equip(item, btn) {
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
   const slot = item.def.kind === 'board' ? 'board' : item.def.side + item.def.piece_type;
   try {
     await api('PUT', '/loadout/' + slot, { inventory_item_id: item.id });
@@ -165,6 +175,7 @@ async function equip(item) {
     await loadAll();
   } catch (e) {
     toast(e.message, 'error');
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -362,12 +373,15 @@ function giftModal(item) {
   });
 }
 
-async function unlist(item) {
+async function unlist(item, btn) {
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
   try {
     const listings = await api('GET', '/me/listings?status=active');
     const listing = listings.find((l) => l.item && l.item.id === item.id);
     if (!listing) {
       toast('Активный лот не найден', 'error');
+      if (btn) btn.disabled = false;
       return;
     }
     await api('DELETE', '/market/listings/' + String(listing.id));
@@ -375,5 +389,6 @@ async function unlist(item) {
     await loadAll();
   } catch (e) {
     toast(e.message, 'error');
+    if (btn) btn.disabled = false;
   }
 }

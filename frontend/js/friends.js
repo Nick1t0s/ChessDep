@@ -486,11 +486,13 @@ function createSearchUserActions(u) {
 function createActionButton(label, variantClass, handler) {
   const btn = h('button', { type: 'button', class: `btn ${variantClass} btn-sm` }, label);
   btn.addEventListener('click', async () => {
-    btn.disabled = true;
+    const row = btn.closest('.social-actions');
+    const rowBtns = row ? [...row.querySelectorAll('button')] : [btn];
+    for (const b of rowBtns) b.disabled = true;
     try {
       await handler();
     } finally {
-      btn.disabled = false;
+      for (const b of rowBtns) b.disabled = false;
     }
   });
   return btn;
@@ -507,7 +509,7 @@ async function withActionLock(key, actionFn) {
 }
 
 async function sendRequest(login) {
-  await withActionLock(`send:${login}`, async () => {
+  await withActionLock(`login:${login}`, async () => {
     try {
       await api('POST', '/friends/requests', { login });
       toast(`Заявка пользователю ${login} отправлена`, 'success');
@@ -522,7 +524,7 @@ async function sendRequest(login) {
 }
 
 async function acceptRequest(userId, login) {
-  await withActionLock(`accept:${userId}`, async () => {
+  await withActionLock(String(userId), async () => {
     try {
       await api('POST', `/friends/requests/${userId}/accept`);
       toast(`Заявка от ${login} принята`, 'success');
@@ -537,7 +539,7 @@ async function acceptRequest(userId, login) {
 }
 
 async function rejectRequest(userId, login) {
-  await withActionLock(`reject:${userId}`, async () => {
+  await withActionLock(String(userId), async () => {
     try {
       await api('DELETE', `/friends/requests/${userId}`);
       toast(`Заявка от ${login} отклонена`, 'info');
@@ -552,7 +554,7 @@ async function rejectRequest(userId, login) {
 }
 
 async function cancelRequest(userId, login) {
-  await withActionLock(`cancel:${userId}`, async () => {
+  await withActionLock(String(userId), async () => {
     try {
       await api('DELETE', `/friends/requests/${userId}`);
       toast(`Заявка пользователю ${login} отменена`, 'info');
@@ -567,7 +569,7 @@ async function cancelRequest(userId, login) {
 }
 
 async function removeFriend(userId, login) {
-  await withActionLock(`remove:${userId}`, async () => {
+  await withActionLock(String(userId), async () => {
     try {
       await api('DELETE', `/friends/${userId}`);
       toast(`${login} удалён из друзей`, 'info');
@@ -582,7 +584,7 @@ async function removeFriend(userId, login) {
 }
 
 async function blockFriend(userId, login) {
-  await withActionLock(`block:${userId}`, async () => {
+  await withActionLock(String(userId), async () => {
     try {
       await api('POST', '/me/blocks', { login });
       toast(`${login} заблокирован`, 'info');

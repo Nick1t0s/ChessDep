@@ -26,6 +26,8 @@ export async function mountMarket(root) {
 
   let statusValue = '';
   let nextCursor = null;
+  let marketSeq = 0;
+  let marketLoading = false;
 
   const tbody = h('tbody');
   const moreBtn = h('button', { type: 'button', hidden: true, class: 'btn btn-ghost' }, 'Ещё');
@@ -77,20 +79,30 @@ export async function mountMarket(root) {
   moreBtn.addEventListener('click', () => loadPage(false));
 
   async function loadPage(reset) {
+    if (!reset && marketLoading) return;
+    const seq = reset ? ++marketSeq : marketSeq;
+    marketLoading = true;
+    moreBtn.disabled = true;
     if (reset) {
       nextCursor = null;
-      clear(tbody);
     }
     const params = new URLSearchParams({ limit: '50' });
     if (statusValue) params.set('status', statusValue);
     if (nextCursor !== null) params.set('before_id', String(nextCursor));
     try {
       const data = await api('GET', '/admin/market?' + params.toString());
+      if (seq !== marketSeq) return;
+      if (reset) clear(tbody);
       nextCursor = data?.next_cursor ?? null;
       for (const listing of data?.items ?? []) tbody.appendChild(listingRow(listing));
       moreBtn.hidden = nextCursor === null;
     } catch (e) {
-      toast(e.message, 'error');
+      if (seq === marketSeq) toast(e.message, 'error');
+    } finally {
+      if (seq === marketSeq) {
+        marketLoading = false;
+        moreBtn.disabled = false;
+      }
     }
   }
 
@@ -124,15 +136,19 @@ export async function mountMarket(root) {
       required: true,
       placeholder: 'Причина снятия (обязательно)',
     });
+    const itemLabel = listing.item_def_id == null
+      ? ('Кейс #' + String(listing.case_id ?? '—'))
+      : ('Скин #' + String(listing.item_def_id));
     const body = h('div', { class: 'admin-form' },
       h('p', { class: 'admin-muted' },
-        'Лот №' + String(listing.id) + ' · ' + String(listing.item_def_id) + ' · ' + fmtCrystals(listing.price)),
+        'Лот №' + String(listing.id) + ' · ' + itemLabel + ' · ' + fmtCrystals(listing.price)),
       h('div', { class: 'field' },
         h('label', { for: 'market-cancel-reason' }, 'Причина снятия'),
         ta,
       ),
     );
-    const close = openModal({
+    let busy = false;
+    openModal({
       title: 'Снять лот',
       titleAnim: 'none',
       body,
@@ -142,32 +158,32 @@ export async function mountMarket(root) {
         {
           label: 'Снять',
           kind: 'danger',
-          onClick: () => {
+          onClick: async () => {
+            if (busy) return false;
             const reason = ta.value.trim();
             if (!reason) {
               toast('Укажите причину снятия', 'error');
               ta.focus();
               return false;
             }
-            submit();
-            return false;
+            busy = true;
+            try {
+              await api('POST', '/admin/market/listings/' + String(listing.id) + '/cancel', {
+                reason,
+              });
+              toast('Лот снят', 'success');
+              await loadPage(true);
+              return true;
+            } catch (e) {
+              toast(e.message, 'error');
+              return false;
+            } finally {
+              busy = false;
+            }
           },
         },
       ],
     });
-
-    async function submit() {
-      try {
-        await api('POST', '/admin/market/listings/' + String(listing.id) + '/cancel', {
-          reason: ta.value.trim(),
-        });
-        close();
-        toast('Лот снят', 'success');
-        await loadPage(true);
-      } catch (e) {
-        toast(e.message, 'error');
-      }
-    }
   }
 
   await loadPage(true);
@@ -177,6 +193,7 @@ export async function mountAudit(root) {
   clear(root);
 
   let nextCursor = null;
+  let auditLoading = false;
 
   const tbody = h('tbody');
   const moreBtn = h('button', { type: 'button', hidden: true, class: 'btn btn-ghost' }, 'Ещё');
@@ -202,6 +219,9 @@ export async function mountAudit(root) {
   moreBtn.addEventListener('click', () => loadPage(false));
 
   async function loadPage(reset) {
+    if (!reset && auditLoading) return;
+    auditLoading = true;
+    moreBtn.disabled = true;
     if (reset) {
       nextCursor = null;
       clear(tbody);
@@ -215,6 +235,9 @@ export async function mountAudit(root) {
       moreBtn.hidden = nextCursor === null;
     } catch (e) {
       toast(e.message, 'error');
+    } finally {
+      auditLoading = false;
+      moreBtn.disabled = false;
     }
   }
 

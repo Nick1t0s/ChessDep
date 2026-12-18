@@ -73,9 +73,11 @@ export function createMoveList(container, { onSelect } = {}) {
     if (ev.kind === 'move') {
       addMove(ev);
     } else if (ev.kind === 'dep') {
+      current = null;
       const p = ev.payload ?? {};
       list.appendChild(clickable(ev, 'mv-dep ' + (p.success ? 'ok' : 'fail'), depText(ev)));
     } else {
+      current = null;
       list.appendChild(h('div', { class: 'mv-sys' }, sysText(ev)));
     }
   }

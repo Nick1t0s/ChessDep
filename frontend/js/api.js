@@ -6,6 +6,7 @@ export class ApiError extends Error {
 let leaving = false;
 addEventListener('beforeunload', () => { leaving = true; });
 addEventListener('pagehide', () => { leaving = true; });
+addEventListener('pageshow', () => { leaving = false; });
 
 async function send(url, req) {
   try {
@@ -68,7 +69,15 @@ export function redirectToLogin() {
 
 export function safeNext(defaultPath = '/index.html') {
   const n = new URLSearchParams(location.search).get('next');
-  return n && n.startsWith('/') && !n.startsWith('//') && !n.includes('\\') ? n : defaultPath;
+  if (!n || !n.startsWith('/') || n.startsWith('//') || n.includes('\\') || /[\x00-\x1f\x7f]/.test(n)) {
+    return defaultPath;
+  }
+  try {
+    const url = new URL(n, location.origin);
+    return url.origin === location.origin ? n : defaultPath;
+  } catch {
+    return defaultPath;
+  }
 }
 
 export function text(el, value) { el.textContent = value == null ? '' : String(value); }

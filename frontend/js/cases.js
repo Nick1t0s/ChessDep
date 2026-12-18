@@ -95,8 +95,12 @@ async function showContents(c, buyBtn) {
   openModal({ title: d.name, titleAnim: 'none', body: grid, actions });
 }
 
+let buying = false;
+
 async function buyCase(id, btn) {
-  btn.disabled = true;
+  if (buying || (btn && btn.disabled)) return;
+  buying = true;
+  if (btn) btn.disabled = true;
   try {
     await api('POST', '/cases/' + id + '/buy');
     toast('Кейс в инвентаре', 'success');
@@ -105,6 +109,8 @@ async function buyCase(id, btn) {
     await loadShop();
   } catch (e) {
     toast(e.message, 'error');
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
+  } finally {
+    buying = false;
   }
 }

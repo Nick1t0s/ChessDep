@@ -34,6 +34,7 @@ main.append(tabs, table);
 document.body.appendChild(main);
 
 let by = '';
+let loadSeq = 0;
 
 selectTab('elo');
 
@@ -47,8 +48,10 @@ function selectTab(value) {
 }
 
 async function load() {
+  const seq = ++loadSeq;
   try {
     const rows = await api('GET', '/leaderboard?by=' + by + '&limit=100');
+    if (seq !== loadSeq) return;
     clear(tbody);
     for (const row of rows) {
       tbody.appendChild(h('tr', { class: row.login === me?.login ? 'me' : '' },

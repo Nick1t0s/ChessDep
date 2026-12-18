@@ -76,7 +76,7 @@ function listingsTable(listings) {
     const btnTd = h('td');
     if (me !== null && !l.mine) {
       const buyBtn = h('button', { type: 'button', class: 'btn btn-gold btn-sm' }, 'Купить');
-      buyBtn.addEventListener('click', () => buyListing(l));
+      buyBtn.addEventListener('click', () => buyListing(l, buyBtn));
       btnTd.appendChild(buyBtn);
     }
     tbody.appendChild(h('tr', {},
@@ -118,11 +118,16 @@ function salesTable(sales) {
   );
 }
 
-async function buyListing(l) {
-  const name = l.item.kind === 'case' ? l.item.case.name : l.item.def.name;
-  const ok = await confirmModal('Покупка', name + ' за ' + fmtCrystals(l.price), 'Купить', 'gold');
-  if (!ok) return;
+let buyBusy = false;
+
+async function buyListing(l, btn) {
+  if (buyBusy || (btn && btn.disabled)) return;
+  buyBusy = true;
+  if (btn) btn.disabled = true;
   try {
+    const name = l.item.kind === 'case' ? l.item.case.name : l.item.def.name;
+    const ok = await confirmModal('Покупка', name + ' за ' + fmtCrystals(l.price), 'Купить', 'gold');
+    if (!ok) return;
     await api('POST', '/market/listings/' + String(l.id) + '/buy');
     toast('Куплено', 'success');
     const fresh = await api('GET', '/me');
@@ -130,5 +135,8 @@ async function buyListing(l) {
     await reload();
   } catch (e) {
     toast(e.message, 'error');
+  } finally {
+    buyBusy = false;
+    if (btn) btn.disabled = false;
   }
 }

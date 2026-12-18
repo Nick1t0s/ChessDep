@@ -33,6 +33,7 @@ document.body.appendChild(main);
 let dir = '';
 let nextCursor = null;
 let loading = false;
+let loadSeq = 0;
 
 selectTab('in');
 
@@ -43,25 +44,34 @@ function selectTab(newDir) {
     btn.className = 'btn ' + (key === dir ? 'btn-gold' : 'btn-ghost');
   }
   nextCursor = null;
+  emptyMsg.hidden = true;
+  moreBtn.hidden = true;
   clear(grid);
-  loadPage();
+  loadPage(true);
 }
 
-async function loadPage() {
-  if (loading) return;
+async function loadPage(force = false) {
+  if (loading && !force) return;
+  const seq = ++loadSeq;
+  const reqDir = dir;
   loading = true;
+  moreBtn.disabled = true;
   try {
-    let path = '/me/gifts?direction=' + dir + '&limit=20';
+    let path = '/me/gifts?direction=' + reqDir + '&limit=20';
     if (nextCursor !== null) path += '&before_id=' + nextCursor;
     const out = await api('GET', path);
+    if (seq !== loadSeq || reqDir !== dir) return;
     nextCursor = out.next_cursor;
     for (const g of out.items) grid.appendChild(giftCard(g));
     emptyMsg.hidden = grid.childElementCount > 0;
     moreBtn.hidden = nextCursor === null;
   } catch (e) {
-    toast(e.message, 'error');
+    if (seq === loadSeq) toast(e.message, 'error');
   } finally {
-    loading = false;
+    if (seq === loadSeq) {
+      loading = false;
+      moreBtn.disabled = false;
+    }
   }
 }
 

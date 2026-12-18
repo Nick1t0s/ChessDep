@@ -87,6 +87,7 @@ export async function initLayout({ auth = 'required', active = '' } = {}) {
       loadGiftBadge();
       startPresenceHeartbeat();
       // Legacy sale-toast poll stopped: central notification-center handles market_sale toasts & sound
+      window.addEventListener('chessdep:market-sale', refreshBalanceOnSale);
     } else {
       right.appendChild(h('a', { class: 'pill', href: '/login.html' }, 'Войти'));
     }
@@ -128,6 +129,15 @@ export function setBalance(n) {
   if (balanceEl === null) return;
   const num = balanceEl.querySelector('#balance-num');
   if (num) num.textContent = fmtBalance(n);
+}
+
+async function refreshBalanceOnSale() {
+  try {
+    const fresh = await api('GET', '/me', undefined, { redirectOn401: false });
+    if (fresh) setBalance(fresh.balance);
+  } catch {
+    /* ignore */
+  }
 }
 
 function fmtBalance(n) {

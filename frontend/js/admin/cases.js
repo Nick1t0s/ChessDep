@@ -153,6 +153,16 @@ function buildCreateForm(root, sources, collections) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const kind = kindSel.value;
+    const setId = kind === 'set' ? Number(setSel.value) : null;
+    const collId = kind === 'collection' ? Number(collSel.value) : null;
+    if (kind === 'set' && (!setSel.value || !Number.isInteger(setId) || setId <= 0)) {
+      toast('Нет доступного набора для кейса', 'error');
+      return;
+    }
+    if (kind === 'collection' && (!collSel.value || !Number.isInteger(collId) || collId <= 0)) {
+      toast('Нет доступной коллекции для кейса', 'error');
+      return;
+    }
     try {
       await api('POST', '/admin/cases', {
         code: codeIn.value.trim(),
@@ -160,8 +170,8 @@ function buildCreateForm(root, sources, collections) {
         price: Number(priceIn.value),
         sort: Number(sortIn.value),
         kind,
-        set_id: kind === 'set' ? Number(setSel.value) : null,
-        collection_id: kind === 'collection' ? Number(collSel.value) : null,
+        set_id: setId,
+        collection_id: collId,
         stock_limit: stockValue(stockIn),
         sale_starts_at: dateValue(startsIn),
         sale_ends_at: dateValue(endsIn),

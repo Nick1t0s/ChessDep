@@ -234,8 +234,8 @@ export function renderPopoverList() {
 
     // Action controls (accept/decline/status)
     const actionControls = createNotificationActions(item, {
-      onUpdate: () => {
-        updateBadge(Math.max(0, currentUnreadCount - 1));
+      onUpdate: (_res, _item, meta) => {
+        if (meta?.wasUnread) updateBadge(Math.max(0, currentUnreadCount - 1));
         renderPopoverList();
       },
     });
@@ -248,29 +248,39 @@ export function renderPopoverList() {
       contentBox,
     );
 
+    let activating = false;
     const onActivate = async (e) => {
+      if (activating) return;
       if (e && e.target && e.target.closest('.notif-actions')) {
         return;
       }
 
+      const gameId = item.game_id || (item.data && item.data.game_id) || null;
       let targetHref = item.href;
-      if (item.kind === 'friend_request' && (!targetHref || !isSafeHref(targetHref))) {
+      if (item.kind === 'match_invite' && item.action_state === 'accepted' && gameId) {
+        targetHref = `/game.html?id=${encodeURIComponent(gameId)}`;
+      } else if (item.kind === 'friend_request' && (!targetHref || !isSafeHref(targetHref))) {
         targetHref = '/friends.html';
       }
 
       if (!item.read) {
+        activating = true;
         try {
           await api('POST', `/notifications/${item.id}/read`);
           item.read = true;
           updateBadge(Math.max(0, currentUnreadCount - 1));
           itemEl.classList.remove('unread');
           window.dispatchEvent(
-            new CustomEvent('chessdep:notifications-updated', { detail: { count: currentUnreadCount } }),
+            new CustomEvent('chessdep:notifications-updated', {
+              detail: { count: currentUnreadCount, itemId: item.id, read: true },
+            }),
           );
         } catch (err) {
           toast((err && err.message) || 'Не удалось отметить уведомление', 'error');
+          activating = false;
           return;
         }
+        activating = false;
       }
       closePopover(true);
       if (isSafeHref(targetHref)) {
@@ -304,7 +314,7 @@ async function onMarkAllRead() {
     renderPopoverList();
     toast('Все уведомления прочитаны', 'success');
     window.dispatchEvent(
-      new CustomEvent('chessdep:notifications-updated', { detail: { count: 0 } }),
+      new CustomEvent('chessdep:notifications-updated', { detail: { count: 0, readAll: true } }),
     );
   } catch (err) {
     toast((err && err.message) || 'Не удалось прочитать уведомления', 'error');
@@ -344,17 +354,22 @@ export async function pollNotifications() {
           }
         }
       }
+      let hasMarketSale = false;
       for (let i = incomingNew.length - 1; i >= 0; i--) {
         const n = incomingNew[i];
         const msg = n.title && n.body ? `${n.title}: ${n.body}` : n.title || n.body || 'Новое уведомление';
-        toast(msg, n.kind === 'market_sale' ? 'gold' : 'info');
+        toast(msg, n.kind === 'market_sale' ? 'success' : 'info');
         if (n.kind === 'market_sale') {
+          hasMarketSale = true;
           try {
             playSound('sale');
           } catch {
             /* ignore audio issues */
           }
         }
+      }
+      if (hasMarketSale) {
+        window.dispatchEvent(new CustomEvent('chessdep:market-sale'));
       }
     }
 

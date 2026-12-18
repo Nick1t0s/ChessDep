@@ -28,27 +28,31 @@ async function renderList(host) {
 
   const openDetail = (id) => renderDetail(host, id);
 
+  let searchSeq = 0;
+
   const search = async () => {
+    const seq = ++searchSeq;
     const term = q.value.trim();
     let path = '/admin/users?page=1&limit=50';
     if (term) path += '&q=' + encodeURIComponent(term);
     searchBtn.disabled = true;
     try {
       const out = await api('GET', path);
+      if (seq !== searchSeq) return;
       clear(found);
       found.append('Найдено: ' + out.total);
       clear(tableView);
       tableView.appendChild(usersTable(out.items ?? [], openDetail));
     } catch (e) {
-      toast(e.message, 'error');
+      if (seq === searchSeq) toast(e.message, 'error');
     } finally {
-      searchBtn.disabled = false;
+      if (seq === searchSeq) searchBtn.disabled = false;
     }
   };
 
   searchBtn.addEventListener('click', search);
   q.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') search();
+    if (e.key === 'Enter' && !searchBtn.disabled) search();
   });
 
   host.append(
@@ -280,16 +284,21 @@ function openBalanceModal(u, refresh) {
 async function openGrantModal(u, refresh) {
   let defs = [];
   let cases = [];
+  let sets = [];
   try {
-    [defs, cases] = await Promise.all([
+    [defs, cases, sets] = await Promise.all([
       api('GET', '/item-defs'),
       api('GET', '/admin/cases'),
+      api('GET', '/admin/sets'),
     ]);
   } catch (e) {
     toast(e.message, 'error');
     return;
   }
-  defs = Array.isArray(defs) ? defs : [];
+  const releasedSetCodes = new Set(
+    (Array.isArray(sets) ? sets : []).filter((s) => s.status === 'released').map((s) => s.code),
+  );
+  defs = (Array.isArray(defs) ? defs : []).filter((d) => d.set && releasedSetCodes.has(d.set.code));
   cases = (Array.isArray(cases) ? cases : []).filter((c) => c.status !== 'draft');
   if (defs.length === 0 && cases.length === 0) {
     toast('Нет скинов и кейсов для выдачи', 'info');
