@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.sessions import revoke_all
-from app.db import after_commit
+from app.db import SessionLocal, after_commit
 from app.models import (
     ActivePlayer,
     AdminAudit,
@@ -98,9 +98,17 @@ async def ban_user(db: AsyncSession, admin: User, user_id: int, reason: str, now
     banned.is_banned = True
     await revoke_all(db, user_id)
 
-    # 5. Очередь матчмейкинга — только после коммита (Redis).
+    # 5. Очередь матчмейкинга — только после коммита (Redis), с перепроверкой бана
+    # под lock_user_lifecycle, чтобы запоздавший хук не отменил поиск после разбана.
     async def _dequeue() -> None:
-        await matchmaking.dequeue(banned)
+        async with SessionLocal() as check_db:
+            async with check_db.begin():
+                await lock_user_lifecycle(check_db, user_id)
+                still_banned = await check_db.scalar(
+                    select(User.is_banned).where(User.id == user_id)
+                )
+                if still_banned:
+                    await matchmaking.dequeue(banned)
 
     after_commit(db, _dequeue)
 

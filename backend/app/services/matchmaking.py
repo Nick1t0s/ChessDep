@@ -8,6 +8,7 @@ from app.core.errors import AppError
 from app.db import SessionLocal, run_after_commit
 from app.models import ActivePlayer, Game, User
 from app.redis import redis_client
+from app.services.economy import lock_user_lifecycle
 from app.services.games import create_game
 from app.services.items import ensure_loadout_complete, loadout_complete
 from app.services.settings import get_setting
@@ -47,6 +48,10 @@ async def enqueue(db: AsyncSession, user, tc: str, mode: str = "dep") -> None:
     time_controls = await get_setting(db, "time_controls")
     if tc not in time_controls:
         raise _INVALID_TIME_CONTROL
+    await lock_user_lifecycle(db, user.id)
+    is_banned = await db.scalar(select(User.is_banned).where(User.id == user.id))
+    if is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
     await ensure_loadout_complete(db, user.id)
     active = await db.get(ActivePlayer, user.id)
     if active is not None:

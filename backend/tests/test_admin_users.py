@@ -1,7 +1,8 @@
 import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.errors import AppError
 from app.core.security import hash_password
@@ -13,9 +14,11 @@ from app.models import (
     InventoryItem,
     Ledger,
     MarketListing,
+    Session as SessionModel,
     User,
 )
 from app.redis import redis_client
+from app.services import admin_users as admin_users_service
 from app.services import games as games_service
 from app.services.settings import DEFAULTS
 from tests.conftest import anonymous, give_items, start_game
@@ -546,3 +549,164 @@ async def test_ban_serialized_with_unban_never_forfeits_post_unban_game(
     assert game2 is not None and game2.status == "active"
     assert active_bob is not None and active_bob.game_id == uuid.UUID(game2_id)
     assert bob_user2 is not None and bob_user2.elo == elo_after_ban
+
+
+async def _age_sessions(user_id: int, seconds: int = 120) -> datetime:
+    stale_at = datetime.now(UTC) - timedelta(seconds=seconds)
+    async with SessionLocal() as db:
+        async with db.begin():
+            await db.execute(
+                update(SessionModel)
+                .where(SessionModel.user_id == user_id)
+                .values(last_seen_at=stale_at)
+            )
+    return stale_at
+
+
+async def test_ban_concurrent_with_stale_session_no_deadlock(
+    alice, bob, admin, monkeypatch
+) -> None:
+    bob_id = await _user_id("bob")
+
+    # 1. Обычный запрос после паузы > 60 с по-прежнему обновляет last_seen_at после коммита.
+    stale_at = await _age_sessions(bob_id, 120)
+    me_resp = await bob.get("/api/v1/me")
+    assert me_resp.status_code == 200, me_resp.text
+    async with SessionLocal() as db:
+        latest_seen = await db.scalar(
+            select(SessionModel.last_seen_at)
+            .where(SessionModel.user_id == bob_id, SessionModel.revoked_at.is_(None))
+            .order_by(SessionModel.id.desc())
+            .limit(1)
+        )
+    assert latest_seen is not None and latest_seen > stale_at
+
+    # 2. Детерминированная гонка: приём инвайта при протухшем last_seen_at + параллельный бан.
+    await _age_sessions(bob_id, 120)
+    inv = await alice.post("/api/v1/invites", json={"time_control": "3+2"})
+    assert inv.status_code == 200, inv.text
+    code = inv.json()["code"]
+
+    orig_game_lifecycle = games_service.lock_user_lifecycle
+    orig_revoke_all = admin_users_service.revoke_all
+    invite_at_lifecycle = asyncio.Event()
+    release_invite = asyncio.Event()
+    gated = False
+
+    async def wrapped_game_lifecycle(db, user_id):
+        nonlocal gated
+        if user_id == bob_id and not gated:
+            gated = True
+            invite_at_lifecycle.set()
+            await release_invite.wait()
+        return await orig_game_lifecycle(db, user_id)
+
+    async def wrapped_revoke_all(db, user_id, except_session_id=None):
+        if user_id == bob_id:
+            await asyncio.wait_for(invite_at_lifecycle.wait(), timeout=5)
+            release_invite.set()
+            await asyncio.sleep(0.05)
+        return await orig_revoke_all(db, user_id, except_session_id=except_session_id)
+
+    monkeypatch.setattr(games_service, "lock_user_lifecycle", wrapped_game_lifecycle)
+    monkeypatch.setattr(admin_users_service, "revoke_all", wrapped_revoke_all)
+
+    accept_task = asyncio.create_task(bob.post(f"/api/v1/invites/{code}/accept"))
+    await asyncio.wait_for(invite_at_lifecycle.wait(), timeout=5)
+    ban_task = asyncio.create_task(
+        admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "deadlock-test"})
+    )
+    ban_resp, accept_resp = await asyncio.gather(ban_task, accept_task)
+    assert ban_resp.status_code == 200, ban_resp.text
+    assert accept_resp.status_code == 403, accept_resp.text
+
+    async with SessionLocal() as db:
+        bob_user = await db.get(User, bob_id)
+        active = await db.get(ActivePlayer, bob_id)
+    assert bob_user is not None and bob_user.is_banned is True
+    assert active is None
+
+    # 3. Разбан, повторный вход и гонка бана с созданием лота при протухшем last_seen_at.
+    monkeypatch.undo()
+    unban_resp = await admin.post(f"/api/v1/admin/users/{bob_id}/unban")
+    assert unban_resp.status_code == 200, unban_resp.text
+    login_resp = await bob.post(
+        "/api/v1/auth/login", json={"login": "bob", "password": "password123"}
+    )
+    assert login_resp.status_code == 200, login_resp.text
+
+    ids = await give_items("bob", ["genesis-wp"])
+    await _age_sessions(bob_id, 120)
+
+    ban_resp2, listing_resp = await asyncio.gather(
+        admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "listing-race"}),
+        bob.post("/api/v1/market/listings", json={"item_id": ids[0], "price": 50}),
+    )
+    assert ban_resp2.status_code == 200, ban_resp2.text
+    assert listing_resp.status_code in (201, 403), listing_resp.text
+
+    async with SessionLocal() as db:
+        bob_user2 = await db.get(User, bob_id)
+        active_listings = (
+            await db.scalars(
+                select(MarketListing).where(
+                    MarketListing.seller_id == bob_id, MarketListing.status == "active"
+                )
+            )
+        ).all()
+    assert bob_user2 is not None and bob_user2.is_banned is True
+    assert active_listings == []
+
+
+async def test_stale_ban_dequeue_does_not_cancel_post_unban_search(
+    bob, admin, monkeypatch
+) -> None:
+    bob_id = await _user_id("bob")
+
+    q1 = await bob.post(
+        "/api/v1/matchmaking/queue", json={"time_control": "3+2", "mode": "dep"}
+    )
+    assert q1.status_code == 202, q1.text
+
+    captured_hooks = []
+
+    def capture_after_commit(db, fn):
+        captured_hooks.append(fn)
+
+    monkeypatch.setattr(admin_users_service, "after_commit", capture_after_commit)
+
+    ban_resp = await admin.post(
+        f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "stale-dequeue"}
+    )
+    assert ban_resp.status_code == 200, ban_resp.text
+    assert len(captured_hooks) == 1
+
+    monkeypatch.undo()
+    # Имитируем истечение старого heartbeat до разбана, чтобы старый _dequeue
+    # не уперся в конфликт очередей, а ударил именно по новому поиску.
+    await redis_client.delete(f"mm:user:{bob_id}", "mm:queue:3+2")
+    unban_resp = await admin.post(f"/api/v1/admin/users/{bob_id}/unban")
+    assert unban_resp.status_code == 200, unban_resp.text
+
+    login_resp = await bob.post(
+        "/api/v1/auth/login", json={"login": "bob", "password": "password123"}
+    )
+    assert login_resp.status_code == 200, login_resp.text
+
+    q2 = await bob.post(
+        "/api/v1/matchmaking/queue", json={"time_control": "5+0", "mode": "classic"}
+    )
+    assert q2.status_code == 202, q2.text
+
+    # Запускаем запоздавший after_commit-хук от старого бана.
+    await captured_hooks[0]()
+
+    assert await redis_client.get(f"mm:user:{bob_id}") == "classic:5+0"
+    status_resp = await bob.get("/api/v1/matchmaking/status")
+    assert status_resp.status_code == 200, status_resp.text
+    assert status_resp.json() == {
+        "status": "queued",
+        "time_control": "5+0",
+        "game_id": None,
+        "mode": "classic",
+    }

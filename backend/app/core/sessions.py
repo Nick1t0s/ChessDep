@@ -1,11 +1,12 @@
 from datetime import UTC, datetime, timedelta
 
 from fastapi import Response
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.security import hash_token, new_session_token
+from app.db import SessionLocal, after_commit
 from app.models import Session as SessionModel
 from app.models import Session, User
 
@@ -41,7 +42,25 @@ async def resolve_session(
     if row.revoked_at is not None or row.expires_at <= now:
         return None
     if (now - row.last_seen_at).total_seconds() > _LAST_SEEN_UPDATE_S:
-        row.last_seen_at = now
+        # Обновляем last_seen_at после коммита в короткой транзакции, чтобы не
+        # блокировать строку sessions до lock_user_lifecycle (защита от дедлока с баном).
+        session_id = row.id
+        seen_at = now
+
+        async def _touch_last_seen() -> None:
+            async with SessionLocal() as touch_db:
+                async with touch_db.begin():
+                    await touch_db.execute(
+                        update(SessionModel)
+                        .where(
+                            SessionModel.id == session_id,
+                            SessionModel.revoked_at.is_(None),
+                            SessionModel.last_seen_at < seen_at,
+                        )
+                        .values(last_seen_at=seen_at)
+                    )
+
+        after_commit(db, _touch_last_seen)
     user = await db.get(User, row.user_id)
     if user is None:
         return None
