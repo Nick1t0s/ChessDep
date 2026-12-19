@@ -58,6 +58,8 @@ async def get_status(db: AsyncSession, user: User, now: datetime) -> DailyReward
 async def claim(db: AsyncSession, user: User, now: datetime) -> DailyRewardClaimOut:
     wins_required = int(await get_setting(db, "daily_reward_wins"))
     locked = await lock_user(db, user.id)
+    if locked.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
     if locked.last_daily_reward_on == now.date():
         raise _DAILY_REWARD_CLAIMED
     if await wins_today(db, locked.id, now) < wins_required:

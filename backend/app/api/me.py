@@ -11,7 +11,7 @@ from app.core.deps import current_user
 from app.core.errors import AppError
 from app.core.ratelimit import hit
 from app.core.security import hash_password_async, verify_password_async
-from app.core.sessions import revoke_all
+from app.core.sessions import revoke_all, verify_session_active
 from app.db import get_db
 from app.models import ActivePlayer, Game, Ledger, User
 from app.schemas.auth import LedgerItemOut, MeOut, Page, PasswordIn
@@ -58,11 +58,20 @@ async def change_password(
     body: PasswordIn, request: Request, user: UserDep, db: DbDep
 ) -> None:
     await hit(f"rl:password:{user.id}", limit=5, window_s=300)
-    if not await verify_password_async(user.password_hash, body.old_password):
+    old_hash = user.password_hash
+    if not await verify_password_async(old_hash, body.old_password):
         raise AppError(400, "WRONG_PASSWORD", "Неверный пароль")
-    user.password_hash = await hash_password_async(body.new_password)
+    new_hash = await hash_password_async(body.new_password)
+    locked = await lock_user(db, user.id)
+    if locked.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
+    if locked.password_hash != old_hash:
+        raise AppError(400, "WRONG_PASSWORD", "Неверный пароль")
     session_id = getattr(request.state, "session_id", None)
-    await revoke_all(db, user.id, except_session_id=session_id)
+    if session_id is not None and not await verify_session_active(db, locked.id, session_id):
+        raise AppError(401, "UNAUTHORIZED", "Требуется авторизация")
+    locked.password_hash = new_hash
+    await revoke_all(db, locked.id, except_session_id=session_id)
 
 
 @router.get("/me/active-game")

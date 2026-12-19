@@ -129,17 +129,17 @@ def build_dep_options(game: Game, viewer_color: str, multiplier: float) -> DepOp
     turn = turn_color(game)
     used = game.white_deps if viewer_color == "white" else game.black_deps
     deps_left = DEP_LIMIT_PER_GAME - used
+    board = chess.Board(game.fen)
     reason = None
     if not active:
         reason = "GAME_NOT_ACTIVE"
     elif viewer_color != turn:
         reason = "NOT_YOUR_TURN"
-    elif game.dep_used_this_turn:
-        reason = "DEP_ALREADY_USED_THIS_TURN"
+    elif board.is_check():
+        reason = "IN_CHECK"
     elif deps_left <= 0:
         reason = "DEP_LIMIT_REACHED"
     pieces = []
-    board = chess.Board(game.fen)
     if viewer_color in ("white", "black"):
         board.turn = chess.WHITE if viewer_color == "white" else chess.BLACK
     for option in list_dep_options(board, multiplier):

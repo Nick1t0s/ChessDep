@@ -7,6 +7,7 @@ from app.chess_engine import format_chance
 from app.core.errors import AppError
 from app.models import InventoryItem, ItemDef, ItemSet, Roll, User
 from app.schemas.items import UpgradeOut, UpgradePreviewOut
+from app.services.economy import lock_user
 from app.services.items import (
     ITEM_BOUND,
     ITEM_NOT_UPGRADABLE,
@@ -99,6 +100,9 @@ async def execute(
     db: AsyncSession, user: User, input_ids: list[int], target_def_id: int, now: datetime
 ) -> UpgradeOut:
     items, target, chance = await compute(db, user, input_ids, target_def_id, lock=True)
+    locked = await lock_user(db, user.id)
+    if locked.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
     def_ids = {item.item_def_id for item in items}
     defs = {
         d.id: d

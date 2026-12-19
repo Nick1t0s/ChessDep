@@ -69,7 +69,8 @@ if cur_val then
     local cur_ticket = redis.call('GET', KEYS[2])
     local cur_claim = redis.call('GET', KEYS[3])
     local in_list = redis.call('LPOS', cur_q, uid) ~= false
-    if in_list and not ticket_is_claimed(cur_ticket, cur_claim) and not ticket_is_consumed(cur_ticket, current_gen) then
+    local is_claimed = ticket_is_claimed(cur_ticket, cur_claim)
+    if (in_list or is_claimed) and not ticket_is_consumed(cur_ticket, current_gen) then
         if cur_val ~= target_val then
             return 'conflict'
         end

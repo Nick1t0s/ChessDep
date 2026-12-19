@@ -32,12 +32,14 @@ function toInputDate(iso) {
     + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 }
 
+let renderSeq = 0;
+
 export async function mount(root) {
   await render(root);
 }
 
 async function render(root) {
-  clear(root);
+  const seq = ++renderSeq;
 
   let cases;
   let defs;
@@ -53,10 +55,12 @@ async function render(root) {
     ]);
     collections = await loadCollections(sets);
   } catch (e) {
-    toast(e.message, 'error');
+    if (seq === renderSeq) toast(e.message, 'error');
     return;
   }
+  if (seq !== renderSeq) return;
 
+  clear(root);
   const sources = sets.filter(s => !s.is_base && s.status !== 'retired');
 
   root.appendChild(h('h2', { class: 'page-title' }, 'Кейсы'));
@@ -258,39 +262,45 @@ function buildActions(root, cs, defs, sources, collections) {
       type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openManualDropsModal(root, cs, defs),
     }, 'Дропы вручную'));
     row.appendChild(h('button', {
-      type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => postAction(root, cs, 'publish'),
+      type: 'button', class: 'btn btn-ghost btn-sm', onClick: (e) => postAction(root, cs, 'publish', e.currentTarget),
     }, 'Опубликовать'));
     row.appendChild(h('button', {
-      type: 'button', class: 'btn btn-danger btn-sm', onClick: async () => {
+      type: 'button', class: 'btn btn-danger btn-sm', onClick: async (e) => {
+        const btn = e.currentTarget;
         const ok = await confirmModal('Удалить кейс', 'Удалить кейс «' + cs.name + '»?', 'Удалить', 'danger');
         if (!ok) return;
+        btn.disabled = true;
         try {
           await api('DELETE', '/admin/cases/' + cs.id);
           await done(root);
         } catch (err) {
           toast(err.message, 'error');
+          btn.disabled = false;
         }
       },
     }, 'Удалить'));
   } else if (cs.status === 'on_sale') {
     row.appendChild(h('button', {
-      type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => postAction(root, cs, 'unpublish'),
+      type: 'button', class: 'btn btn-ghost btn-sm', onClick: (e) => postAction(root, cs, 'unpublish', e.currentTarget),
     }, 'Снять с продажи'));
   } else if (cs.status === 'off_sale') {
     row.appendChild(h('button', {
-      type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => postAction(root, cs, 'publish'),
+      type: 'button', class: 'btn btn-ghost btn-sm', onClick: (e) => postAction(root, cs, 'publish', e.currentTarget),
     }, 'Опубликовать'));
   }
 
   return row;
 }
 
-async function postAction(root, cs, action) {
+async function postAction(root, cs, action, btn) {
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
   try {
     await api('POST', '/admin/cases/' + cs.id + '/' + action);
     await done(root);
   } catch (err) {
     toast(err.message, 'error');
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -356,6 +366,7 @@ async function autoWeights(root, cs, sources, collections) {
     await done(root);
   } catch (err) {
     toast(err.message, 'error');
+    if (btn) btn.disabled = false;
   }
 }
 

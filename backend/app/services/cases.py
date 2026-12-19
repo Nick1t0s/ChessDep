@@ -16,7 +16,7 @@ from app.schemas.items import (
     SetRef,
     ShopCaseOut,
 )
-from app.services.economy import apply_delta
+from app.services.economy import apply_delta, lock_user
 from app.services.items import create_case_item, create_item, defs_out, item_out, lock_items
 from app.services.rolls import get_rng, record_roll
 
@@ -155,32 +155,28 @@ async def case_detail(db: AsyncSession, case_id: int, now: datetime) -> CaseDeta
 
 
 async def buy_case(db: AsyncSession, user: User, case_id: int, now: datetime) -> CaseBuyOut:
-    case = await db.get(Case, case_id)
+    case = await db.scalar(
+        select(Case)
+        .where(Case.id == case_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if case is None or case.status == "draft":
         raise _CASE_NOT_FOUND
     if not on_sale_now(case, now):
         raise _CASE_NOT_AVAILABLE
-    row = (
-        await db.execute(
-            update(Case)
-            .where(
-                Case.id == case_id,
-                Case.status == "on_sale",
-                or_(Case.stock_limit.is_(None), Case.sold_count < Case.stock_limit),
-            )
-            .values(sold_count=Case.sold_count + 1)
-            .returning(Case.sold_count, Case.stock_limit)
-        )
-    ).one_or_none()
-    if row is None:
+    if case.stock_limit is not None and case.sold_count >= case.stock_limit:
         raise _CASE_NOT_AVAILABLE
-    sold_count, stock_limit = row
-    if stock_limit is not None and sold_count >= stock_limit:
-        await db.execute(update(Case).where(Case.id == case_id).values(status="off_sale"))
-    balance = await apply_delta(db, user.id, -case.price, "case_purchase", ref=str(case.id))
+    case.sold_count += 1
+    if case.stock_limit is not None and case.sold_count >= case.stock_limit:
+        case.status = "off_sale"
+    locked = await lock_user(db, user.id)
+    if locked.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
+    balance = await apply_delta(db, locked.id, -case.price, "case_purchase", ref=str(case.id))
     item = await create_case_item(
         db,
-        user_id=user.id,
+        user_id=locked.id,
         case_id=case.id,
         source="shop",
         source_ref=str(case.id),
@@ -191,6 +187,9 @@ async def buy_case(db: AsyncSession, user: User, case_id: int, now: datetime) ->
 
 async def open_case_item(db: AsyncSession, user: User, item_id: int, now: datetime) -> CaseOpenOut:
     items = await lock_items(db, user.id, [item_id])
+    locked = await lock_user(db, user.id)
+    if locked.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
     item = items[0]
     if item.case_id is None:
         raise AppError(400, "ITEM_NOT_CASE", "Это не кейс")

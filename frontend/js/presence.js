@@ -22,7 +22,17 @@ function onVisibilityOrFocus() {
   }
 }
 
+let pageshowBound = false;
+
+function onPageShow(e) {
+  if (e && e.persisted) startPresenceHeartbeat();
+}
+
 export function startPresenceHeartbeat() {
+  if (typeof window !== 'undefined' && !pageshowBound) {
+    window.addEventListener('pageshow', onPageShow);
+    pageshowBound = true;
+  }
   if (heartbeatTimer !== null) return;
   sendPresenceHeartbeat();
   heartbeatTimer = setInterval(sendPresenceHeartbeat, 25000);

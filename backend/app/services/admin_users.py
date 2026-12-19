@@ -3,7 +3,7 @@ from typing import Any
 
 import app.core.clock as clock
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import BigInteger, cast, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -159,7 +159,9 @@ async def set_setting(db: AsyncSession, admin: User, key: str, value: Any, now: 
     except ValidationError:
         raise _VALIDATION_ERROR
 
-    # Перекрёстная проверка min/max шансов апгрейда против текущего значения второго ключа.
+    # Перекрёстная проверка min/max шансов апгрейда сериализуется advisory-локом -1002.
+    if key in ("upgrade_min_chance", "upgrade_max_chance"):
+        await db.execute(select(func.pg_advisory_xact_lock(cast(-1002, BigInteger))))
     if key == "upgrade_min_chance":
         if float(normalized) > float(await get_setting_current(db, "upgrade_max_chance")):
             raise _SETTINGS_INCONSISTENT
@@ -179,7 +181,11 @@ async def set_setting(db: AsyncSession, admin: User, key: str, value: Any, now: 
             },
         )
     )
-    clear_cache()
+
+    async def _clear() -> None:
+        clear_cache()
+
+    after_commit(db, _clear)
     audit(db, admin, "settings.update", f"settings:{key}", {"value": normalized})
     return normalized
 

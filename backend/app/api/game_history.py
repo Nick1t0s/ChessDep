@@ -39,6 +39,8 @@ async def get_game_events(
 
 @router.get("/users/{login}", response_model=ProfileOut)
 async def get_user_profile(login: str, user: UserDep, db: DbDep) -> ProfileOut:
+    if "\x00" in login:
+        raise AppError(404, "USER_NOT_FOUND", "Пользователь не найден")
     data = await history.user_profile(db, login)
     return ProfileOut.model_validate(data)
 
@@ -52,6 +54,8 @@ async def get_user_games(
     user: UserDep,
     db: DbDep,
 ) -> GamesHistoryOut:
+    if "\x00" in login:
+        raise AppError(404, "USER_NOT_FOUND", "Пользователь не найден")
     profile_user = await history.user_by_login(db, login)
     data = await history.user_games(db, profile_user, before, limit)
     return GamesHistoryOut.model_validate(data)

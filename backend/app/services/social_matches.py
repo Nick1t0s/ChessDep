@@ -18,7 +18,11 @@ from app.services.games import create_game, lock_game
 from app.services.items import ensure_loadout_complete
 from app.services.notifications import notify
 from app.services.settings import get_setting
-from app.services.social_settings import ensure_invitation_allowed, ensure_not_blocked
+from app.services.social_settings import (
+    ensure_invitation_allowed,
+    ensure_not_blocked,
+    lock_social_user,
+)
 
 _INVITE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
 _INVITE_TTL = timedelta(minutes=10)
@@ -29,6 +33,14 @@ async def accept_invite_domain(
 ) -> str:
     if now is None:
         now = clock.now()
+
+    # Предварительно читаем creator_id, чтобы взять lock_social_user в общем порядке ДО Invite FOR UPDATE.
+    peek_creator_id = await db.scalar(select(Invite.creator_id).where(Invite.code == code))
+    if peek_creator_id is None:
+        raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
+    if peek_creator_id != user.id:
+        for uid in sorted((user.id, peek_creator_id)):
+            await lock_social_user(db, uid)
 
     # Lock invite first
     invite = await db.scalar(
@@ -84,16 +96,48 @@ async def accept_invite_domain(
     if delivery is not None:
         delivery.status = "accepted"
 
-    # Mark notification read for this user
+    # Закрываем все прочие живые реванши на ту же исходную партию (M14).
+    other_codes: list[str] = []
+    if invite.source_game_id is not None:
+        others = list(
+            (
+                await db.scalars(
+                    select(Invite)
+                    .where(
+                        Invite.source_game_id == invite.source_game_id,
+                        Invite.code != code,
+                        Invite.game_id.is_(None),
+                    )
+                    .order_by(Invite.code)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+        )
+        for other in others:
+            other_codes.append(other.code)
+            if other.expires_at > now:
+                other.expires_at = now
+        if other_codes:
+            await db.execute(
+                update(InviteDelivery)
+                .where(
+                    InviteDelivery.code.in_(other_codes),
+                    InviteDelivery.status == "pending",
+                )
+                .values(status="declined")
+            )
+
+    # Помечаем прочитанными уведомления для этого инвайта у всех получателей (M15).
+    codes_to_read = [code, *other_codes]
+    href_clauses = []
+    for c in codes_to_read:
+        href_clauses.append(Notification.href == f"/invite.html?code={c}")
+        href_clauses.append(Notification.href.like(f"%code={c}%"))
     await db.execute(
         update(Notification)
-        .where(Notification.user_id == user.id, Notification.kind == "match_invite")
-        .where(
-            or_(
-                Notification.href == f"/invite.html?code={code}",
-                Notification.href.like(f"%code={code}%"),
-            )
-        )
+        .where(Notification.kind == "match_invite", Notification.read.is_(False))
+        .where(or_(*href_clauses))
         .values(read=True)
     )
 
@@ -153,6 +197,16 @@ async def create_rematch_domain(
     if now is None:
         now = clock.now()
 
+    # Предварительно читаем участников партии, чтобы взять lock_social_user до lock_game (без дедлока с block_user).
+    peek_players = (
+        await db.execute(select(Game.white_id, Game.black_id).where(Game.id == game_id))
+    ).one_or_none()
+    if peek_players is None or user.id not in peek_players:
+        raise AppError(404, "GAME_NOT_FOUND", "Партия не найдена")
+    peek_opp_id = peek_players[1] if user.id == peek_players[0] else peek_players[0]
+    for uid in sorted((user.id, peek_opp_id)):
+        await lock_social_user(db, uid)
+
     # 1. Lock source game row
     game = await lock_game(db, game_id)
     if user.id not in (game.white_id, game.black_id):
@@ -173,7 +227,10 @@ async def create_rematch_domain(
     await ensure_loadout_complete(db, user.id)
 
     # 3. Check opponent availability, policy, contact block, and DND BEFORE active status (avoid privacy oracle)
-    opponent = await db.get(User, opponent_id)
+    await _lock_user_pair(db, user.id, opponent_id)
+    opponent = await db.scalar(
+        select(User).where(User.id == opponent_id).execution_options(populate_existing=True)
+    )
     if opponent is None or opponent.is_banned:
         raise AppError(403, "USER_BANNED", "Соперник недоступен")
 

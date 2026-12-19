@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user
+from app.core.errors import AppError
 from app.db import get_db
 from app.models.user import User
 from app.services.social_matches import (
@@ -56,6 +57,8 @@ async def decline_invite(
     user: UserDep,
     db: DbDep,
 ) -> Response:
+    if "\x00" in code:
+        raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
     await decline_invite_domain(db, code, user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

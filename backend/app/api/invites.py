@@ -5,7 +5,7 @@ from typing import Annotated
 import app.core.clock as clock
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,14 +14,14 @@ from app.core.errors import AppError
 from app.core.ratelimit import hit
 from app.db import get_db
 from app.models import ActivePlayer, Invite, User
-from app.models.social import InviteDelivery
+from app.models.social import InviteDelivery, Notification
 from app.schemas.games import TimeControlIn
-from app.services.friends import require_friend
+from app.services.friends import _lock_user_pair, require_friend
 from app.services.items import ensure_loadout_complete
 from app.services.notifications import notify
 from app.services.settings import get_setting
 from app.services.social_matches import accept_invite_domain
-from app.services.social_settings import ensure_invitation_allowed
+from app.services.social_settings import ensure_invitation_allowed, lock_social_user
 
 router = APIRouter(prefix="/api/v1", tags=["invites"])
 
@@ -40,6 +40,7 @@ class SendInviteIn(BaseModel):
 
 @router.post("/invites")
 async def create_invite(body: TimeControlIn, user: UserDep, db: DbDep) -> dict:
+    await hit(f"rl:invite:create:{user.id}", limit=20, window_s=60)
     now = clock.now()
     time_controls = await get_setting(db, "time_controls")
     if body.time_control not in time_controls:
@@ -70,7 +71,13 @@ async def create_invite(body: TimeControlIn, user: UserDep, db: DbDep) -> dict:
 async def send_invite(
     code: str, body: SendInviteIn, user: UserDep, db: DbDep
 ) -> dict:
+    if "\x00" in code:
+        raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
     now = clock.now()
+    # Сериализация с block_user / update_social_settings до Invite FOR UPDATE
+    if user.id != body.friend_id:
+        for uid in sorted((user.id, body.friend_id)):
+            await lock_social_user(db, uid)
     # 1. Захватываем блокировку инвайта до любых проверок
     invite = await db.scalar(
         select(Invite)
@@ -92,10 +99,10 @@ async def send_invite(
     if active_creator is not None:
         raise AppError(409, "ALREADY_IN_GAME", "У вас уже есть активная партия")
 
-    # 4. Проверяем дружбу (отклоняет чужих, заблокированных, себя)
+    # 3. Блокируем пару пользователей, затем проверяем дружбу, блокировки и политику
+    if user.id != body.friend_id:
+        await _lock_user_pair(db, user.id, body.friend_id)
     recipient = await require_friend(db, user.id, body.friend_id)
-
-    # Проверяем политику приглашений и блокировок
     await ensure_invitation_allowed(db, user.id, recipient.id, require_friendship=True)
 
     # 5. Проверяем, что получатель не в активной партии
@@ -140,12 +147,16 @@ async def send_invite(
 
 @router.post("/invites/{code}/accept")
 async def accept_invite(code: str, user: UserDep, db: DbDep) -> dict:
+    if "\x00" in code:
+        raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
     game_id = await accept_invite_domain(db, code, user)
     return {"game_id": game_id}
 
 
 @router.delete("/invites/{code}", status_code=204)
 async def cancel_invite(code: str, user: UserDep, db: DbDep) -> None:
+    if "\x00" in code:
+        raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
     invite = await db.scalar(
         select(Invite)
         .where(Invite.code == code)
@@ -156,4 +167,16 @@ async def cancel_invite(code: str, user: UserDep, db: DbDep) -> None:
         raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
     if invite.game_id is not None:
         raise AppError(400, "INVITE_EXPIRED", "Инвайт недействителен")
+    await db.execute(
+        update(Notification)
+        .where(Notification.kind == "match_invite", Notification.read.is_(False))
+        .where(
+            or_(
+                Notification.href == f"/invite.html?code={code}",
+                Notification.href.like(f"%code={code}%"),
+                Notification.data["invite_code"].astext == code,
+            )
+        )
+        .values(read=True)
+    )
     await db.delete(invite)

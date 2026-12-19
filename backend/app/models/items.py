@@ -178,6 +178,7 @@ class Case(Base):
         ),
         CheckConstraint("stock_limit IS NULL OR stock_limit > 0", name="stock_limit_positive"),
         CheckConstraint("sold_count >= 0", name="sold_count_nonnegative"),
+        CheckConstraint("stock_limit IS NULL OR sold_count <= stock_limit", name="sold_within_stock"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

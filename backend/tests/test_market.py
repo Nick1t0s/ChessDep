@@ -492,3 +492,52 @@ async def test_base_item_not_listable(alice) -> None:
     )
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "ITEM_BOUND"
+
+
+async def test_set_filter_includes_collection_case(alice, admin) -> None:
+    from tests.test_catalog_admin import add_collection, create_set
+
+    s = await create_set(admin, code="col-filter-set")
+    detail = await add_collection(admin, s["id"], code="col-filter-c1")
+    coll_id = detail["collections"][0]["id"]
+    cs_resp = await admin.post(
+        "/api/v1/admin/cases",
+        json={
+            "code": "col-filter-case",
+            "name": "Col Filter Case",
+            "price": 100,
+            "kind": "collection",
+            "collection_id": coll_id,
+        },
+    )
+    assert cs_resp.status_code == 201, cs_resp.text
+    case_id = cs_resp.json()["id"]
+    assert (await admin.post(f"/api/v1/admin/sets/{s['id']}/release")).status_code == 200
+    assert (await admin.post(f"/api/v1/admin/cases/{case_id}/drops/auto", json={})).status_code == 200
+    assert (await admin.post(f"/api/v1/admin/cases/{case_id}/publish")).status_code == 200
+
+    case_item_id = (await give_cases("alice", [case_id]))[0]
+    listing = await _create_listing(alice, case_item_id, 150)
+
+    resp = await alice.get("/api/v1/market?set=col-filter-set")
+    assert resp.status_code == 200, resp.text
+    assert listing["id"] in {i["id"] for i in resp.json()["items"]}
+
+    # L6: auto_drops на retired-сете отклоняется.
+    draft_cs = await admin.post(
+        "/api/v1/admin/cases",
+        json={
+            "code": "col-filter-case-2",
+            "name": "Col Filter Case 2",
+            "price": 100,
+            "kind": "collection",
+            "collection_id": coll_id,
+        },
+    )
+    assert draft_cs.status_code == 201, draft_cs.text
+    assert (await admin.post(f"/api/v1/admin/sets/{s['id']}/retire")).status_code == 200
+    auto_resp = await admin.post(
+        f"/api/v1/admin/cases/{draft_cs.json()['id']}/drops/auto", json={}
+    )
+    assert auto_resp.status_code == 400
+    assert auto_resp.json()["error"]["code"] == "DROP_ITEM_NOT_AVAILABLE"

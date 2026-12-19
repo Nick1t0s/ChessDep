@@ -197,3 +197,34 @@ async def test_trade_history_ordered_by_closed_at(
     assert page1["items"][0]["id"] == l1.id
     page2 = (await alice.get(f"/api/v1/me/trades?limit=1&before_id={page1['next_cursor']}")).json()
     assert page2["items"][0]["id"] == l2.id
+
+
+@pytest.mark.asyncio
+async def test_trade_history_unknown_or_foreign_before_id_returns_empty(
+    alice: AsyncClient, bob: AsyncClient, carol: AsyncClient, db
+):
+    bob_user = (await db.scalars(select(User).where(User.login == "bob"))).one()
+    carol_user = (await db.scalars(select(User).where(User.login == "carol"))).one()
+    item_def = (await db.scalars(select(ItemDef))).first()
+    item_ids = await give_items("bob", [item_def.code])
+    now = clock.now()
+    foreign = MarketListing(
+        item_id=item_ids[0],
+        item_def_id=item_def.id,
+        seller_id=bob_user.id,
+        buyer_id=carol_user.id,
+        price=100,
+        fee=5,
+        status="sold",
+        created_at=now,
+        closed_at=now,
+    )
+    db.add(foreign)
+    await db.commit()
+
+    resp = await alice.get(f"/api/v1/me/trades?before_id={foreign.id}")
+    assert resp.status_code == 200
+    assert resp.json()["items"] == []
+    resp2 = await alice.get("/api/v1/me/trades?before_id=999999999")
+    assert resp2.status_code == 200
+    assert resp2.json()["items"] == []

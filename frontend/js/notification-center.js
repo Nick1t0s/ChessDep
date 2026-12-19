@@ -29,6 +29,7 @@ const KIND_ICONS = {
 
 export function isSafeHref(url) {
   if (typeof url !== 'string') return false;
+  if (/[\x00-\x1f\x7f]/.test(url)) return false;
   if (url.startsWith('//') || url.includes('\\')) return false;
   return url.startsWith('/') || url.startsWith('#');
 }
@@ -282,8 +283,11 @@ export function renderPopoverList() {
         }
         activating = false;
       }
+      const deadInvite = item.kind === 'match_invite'
+        && !gameId
+        && ['declined', 'expired', 'cancelled', 'unavailable'].includes(item.action_state);
       closePopover(true);
-      if (isSafeHref(targetHref)) {
+      if (!deadInvite && isSafeHref(targetHref)) {
         location.href = targetHref;
       }
     };
@@ -400,6 +404,7 @@ export function startPolling() {
 
   pollNotifications();
 
+  if (pollTimer !== null) return;
   pollTimer = setInterval(() => {
     if (document.visibilityState === 'visible') {
       pollNotifications();
@@ -410,6 +415,14 @@ export function startPolling() {
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('pagehide', stopPolling);
 }
+
+window.addEventListener('pageshow', (e) => {
+  if (e && e.persisted && bellBtn) {
+    startPolling();
+    window.addEventListener('chessdep:notifications-updated', onExternalSync);
+    pollNotifications();
+  }
+});
 
 function onFocusRefresh() {
   if (document.visibilityState === 'visible') {

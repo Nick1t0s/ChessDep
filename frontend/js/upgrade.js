@@ -289,9 +289,13 @@ async function loadInventory() {
   items = (inventory ?? []).filter((item) => item.kind === 'skin' && !item.bound && item.status === 'owned');
 }
 
-const targets = await api('GET', '/item-defs?upgrade_target=true');
-
-await loadInventory();
-renderInventory();
-renderTargets();
-resetPreview();
+let targets = [];
+try {
+  targets = await api('GET', '/item-defs?upgrade_target=true');
+  await loadInventory();
+  renderInventory();
+  renderTargets();
+  resetPreview();
+} catch (e) {
+  toast((e && e.message) || 'Не удалось загрузить данные апгрейда', 'error');
+}

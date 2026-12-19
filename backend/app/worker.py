@@ -15,7 +15,7 @@ from app.models import Game
 from app.redis import redis_client
 from app.services import matchmaking
 from app.services.game_clock import deadline
-from app.services.games import check_timeout, lock_game, schedule_deadline
+from app.services.games import apply_deadline_redis, check_timeout, lock_game, schedule_deadline
 
 logger = logging.getLogger("app.worker")
 
@@ -33,13 +33,8 @@ async def rebuild_deadlines() -> None:
         rows = (
             await db.scalars(select(Game).where(Game.status == "active"))
         ).all()
-    mapping: dict[str, int] = {}
     for game in rows:
-        dl = deadline(game)
-        if dl is not None:
-            mapping[str(game.id)] = clock.to_ms(dl)
-    if mapping:
-        await redis_client.zadd(DEADLINES_KEY, mapping)
+        await apply_deadline_redis(str(game.id), game.version, deadline(game))
 
 
 async def _process_deadline(raw_id: str, now: datetime) -> None:

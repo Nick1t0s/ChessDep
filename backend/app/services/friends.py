@@ -243,7 +243,9 @@ async def send_friend_request(
     await hit(f"friend_req:{current_user.id}", 30, 60)
 
     # Сериализация через блокировку пары пользователей в возрастающем порядке
-    await _lock_user_pair(db, current_user.id, target_user.id)
+    curr_locked, target_locked = await _lock_user_pair(db, current_user.id, target_user.id)
+    if curr_locked.is_banned or target_locked.is_banned:
+        raise _USER_BANNED
     await ensure_not_blocked(db, current_user.id, target_user.id)
 
     low_id, high_id = (
@@ -308,8 +310,8 @@ async def accept_friend_request(
 
     await ensure_not_blocked(db, current_user.id, requester_user_id)
 
-    _curr, requester_user = await _lock_user_pair(db, current_user.id, requester_user_id)
-    if requester_user.is_banned:
+    curr_locked, requester_user = await _lock_user_pair(db, current_user.id, requester_user_id)
+    if curr_locked.is_banned or requester_user.is_banned:
         raise _USER_BANNED
 
     await ensure_not_blocked(db, current_user.id, requester_user_id)

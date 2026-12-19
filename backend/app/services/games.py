@@ -44,6 +44,8 @@ _ENGINE_MOVE_ERROR = AppError(400, "ILLEGAL_MOVE", "Невозможный хо�
 _DEP_ENGINE_MESSAGES = {
     "DEP_INVALID_PIECE": "Нельзя депнуть эту фигуру",
     "DEP_INVALID_TARGET": "Некорректная цель депа",
+    "IN_CHECK": "Нельзя депать под шахом",
+    "WOULD_LEAVE_KING_IN_CHECK": "Деп открыл бы шах своему королю",
     "WOULD_CHECK_OPPONENT": "Деп дал бы шах сопернику",
 }
 
@@ -113,22 +115,26 @@ return 1
 """
 
 
+async def apply_deadline_redis(game_id: str, version: int, dl: datetime | None) -> None:
+    dl_arg = str(to_ms(dl)) if dl is not None else ""
+    await redis_client.eval(
+        _DEADLINE_LUA,
+        2,
+        "clock:deadlines",
+        f"clock:deadline_ver:{game_id}",
+        game_id,
+        str(version),
+        dl_arg,
+    )
+
+
 def schedule_deadline(db: AsyncSession, game: Game) -> None:
     game_id = str(game.id)
     version = game.version
     dl = deadline(game)
-    dl_arg = str(to_ms(dl)) if dl is not None else ""
 
     async def _hook() -> None:
-        await redis_client.eval(
-            _DEADLINE_LUA,
-            2,
-            "clock:deadlines",
-            f"clock:deadline_ver:{game_id}",
-            game_id,
-            str(version),
-            dl_arg,
-        )
+        await apply_deadline_redis(game_id, version, dl)
 
     after_commit(db, _hook)
 
@@ -326,8 +332,6 @@ async def do_dep(
         raise AppError(400, "DEP_DISABLED", "Деп недоступен в классическом режиме")
     if turn_color(game) != color:
         raise _NOT_YOUR_TURN
-    if game.dep_used_this_turn:
-        raise AppError(400, "DEP_ALREADY_USED_THIS_TURN", "В этом ходу деп уже сделан")
     used = game.white_deps if color == "white" else game.black_deps
     if used >= DEP_LIMIT_PER_GAME:
         raise AppError(400, "DEP_LIMIT_REACHED", "Лимит депов в партии исчерпан")
@@ -359,20 +363,30 @@ async def do_dep(
         },
         outcome={"success": resolution.success, "fen_after": resolution.board.fen()},
     )
+    if game.clock_running:
+        left = remaining_ms(game, color, now) + game.inc_ms
+        if color == "white":
+            game.white_ms = left
+        else:
+            game.black_ms = left
+    game.turn_started_at = now
+    new_ply = game.ply + 1
+    if new_ply == 1:
+        abort_first_move_s = int(await get_setting(db, "abort_first_move_s"))
+        game.abort_deadline = now + timedelta(seconds=abort_first_move_s)
+    elif new_ply == 2:
+        game.clock_running = True
+        game.abort_deadline = None
+    game.ply = new_ply
     game.fen = resolution.board.fen()
-    game.dep_used_this_turn = True
+    game.dep_used_this_turn = False
+    if game.draw_offer_by is not None and game.draw_offer_by != color:
+        game.draw_offer_by = None
     if color == "white":
         game.white_deps += 1
     else:
         game.black_deps += 1
     game.repetition = {position_key(resolution.board): 1}
-    if game.clock_running:
-        left = remaining_ms(game, color, now)
-        if color == "white":
-            game.white_ms = left
-        else:
-            game.black_ms = left
-        game.turn_started_at = now
     bump(game)
     add_event(
         db,

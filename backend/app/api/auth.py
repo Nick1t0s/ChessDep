@@ -54,7 +54,12 @@ async def register(
     try:
         await db.flush()
     except IntegrityError as exc:
-        constraint = getattr(exc.orig, "constraint_name", "") or ""
+        orig = exc.orig
+        constraint = (
+            getattr(orig, "constraint_name", None)
+            or getattr(getattr(orig, "__cause__", None), "constraint_name", None)
+            or ""
+        )
         if constraint.endswith("uq_users_login"):
             raise AppError(409, "LOGIN_TAKEN", "Логин уже занят") from exc
         if constraint.endswith("uq_users_email"):
@@ -77,19 +82,20 @@ async def login(
     ip = client_ip(request)
     await hit(f"rl:login:{ip}", limit=10, window_s=60)
     loginfail_key = f"rl:loginfail:{ip or 'unknown'}:{body.login.lower()}"
-    if await count(loginfail_key) >= 5:
+    if await incr(loginfail_key, 900) > 5:
         raise AppError(429, "RATE_LIMITED", "Слишком много попыток, подождите")
     user = await db.scalar(select(User).where(User.login == body.login))
     if user is None:
         await verify_password_async(DUMMY_HASH, body.password)
-        await incr(loginfail_key, 900)
         raise AppError(401, "INVALID_CREDENTIALS", "Неверный логин или пароль")
-    if not await verify_password_async(user.password_hash, body.password):
-        await incr(loginfail_key, 900)
+    checked_hash = user.password_hash
+    if not await verify_password_async(checked_hash, body.password):
         raise AppError(401, "INVALID_CREDENTIALS", "Неверный логин или пароль")
     user = await lock_user(db, user.id)
     if user.is_banned:
         raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
+    if user.password_hash != checked_hash:
+        raise AppError(401, "INVALID_CREDENTIALS", "Неверный логин или пароль")
     await redis_client.delete(loginfail_key)
     token = await create_session(db, user.id, ip, request.headers.get("user-agent"))
     set_session_cookie(response, token)

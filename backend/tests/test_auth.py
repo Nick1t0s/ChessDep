@@ -239,3 +239,83 @@ async def test_password_change_rate_limited(client) -> None:
         json={"old_password": "wrong-pass", "new_password": "new-password-8"},
     )
     assert r6.status_code == 429
+
+
+async def test_login_nul_byte_rejected_422(client) -> None:
+    resp = await client.post(
+        "/api/v1/auth/login", json={"login": "alice\u0000", "password": "password123"}
+    )
+    assert resp.status_code == 422
+
+
+async def test_password_change_and_login_race_checks_hash(client, monkeypatch) -> None:
+    from app.api import auth as auth_api
+    from app.api import me as me_api
+
+    await register(client, login="alice", password="password123")
+    orig_verify = auth_api.verify_password_async
+    changed_once = False
+
+    async def verify_then_change(stored_hash: str, plain: str) -> bool:
+        nonlocal changed_once
+        ok = await orig_verify(stored_hash, plain)
+        if not changed_once:
+            changed_once = True
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="http://test",
+                headers={"Origin": "http://test"},
+            ) as other:
+                res = await other.post(
+                    "/api/v1/auth/login", json={"login": "alice", "password": "password123"}
+                )
+                assert res.status_code == 200
+                upd = await other.post(
+                    "/api/v1/me/password",
+                    json={"old_password": "password123", "new_password": "new-password-8"},
+                )
+                assert upd.status_code == 204
+        return ok
+
+    monkeypatch.setattr(auth_api, "verify_password_async", verify_then_change)
+    stale_login = await client.post(
+        "/api/v1/auth/login", json={"login": "alice", "password": "password123"}
+    )
+    assert stale_login.status_code == 401
+    monkeypatch.undo()
+
+    # Проверка, что смена пароля с устаревшим хешем также отклоняется.
+    orig_hash = me_api.hash_password_async
+    swapped = False
+
+    async def hash_then_rotate(plain: str) -> str:
+        nonlocal swapped
+        hashed = await orig_hash(plain)
+        if not swapped:
+            swapped = True
+            async with AsyncClient(
+                transport=ASGITransport(app=app),
+                base_url="http://test",
+                headers={"Origin": "http://test"},
+            ) as other:
+                login = await other.post(
+                    "/api/v1/auth/login", json={"login": "alice", "password": "new-password-8"}
+                )
+                assert login.status_code == 200
+                upd = await other.post(
+                    "/api/v1/me/password",
+                    json={"old_password": "new-password-8", "new_password": "rotated-password-9"},
+                )
+                assert upd.status_code == 204
+        return hashed
+
+    monkeypatch.setattr(me_api, "hash_password_async", hash_then_rotate)
+    login2 = await client.post(
+        "/api/v1/auth/login", json={"login": "alice", "password": "new-password-8"}
+    )
+    assert login2.status_code == 200
+    stale_pw = await client.post(
+        "/api/v1/me/password",
+        json={"old_password": "new-password-8", "new_password": "attacker-password-1"},
+    )
+    assert stale_pw.status_code in (400, 401)

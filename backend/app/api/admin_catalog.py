@@ -1,7 +1,7 @@
 from typing import Annotated, Any
 
 import app.core.clock as clock
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -248,33 +248,37 @@ async def create_set(body: SetCreateIn, admin: AdminDep, db: DbDep) -> AdminSetO
     return await _set_out(db, item_set)
 
 
+Int32Id = Annotated[int, Path(ge=1, le=2_147_483_647)]
+Int64Id = Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)]
+
+
 @router.get("/sets/{id}", response_model=AdminSetDetailOut)
-async def get_set(id: int, admin: AdminDep, db: DbDep) -> AdminSetDetailOut:
+async def get_set(id: Int32Id, admin: AdminDep, db: DbDep) -> AdminSetDetailOut:
     item_set = await _get(db, ItemSet, id, _SET_NOT_FOUND)
     return await _set_detail(db, item_set)
 
 
 @router.patch("/sets/{id}", response_model=AdminSetOut)
 async def patch_set(
-    id: int, body: SetPatchIn, admin: AdminDep, db: DbDep
+    id: Int32Id, body: SetPatchIn, admin: AdminDep, db: DbDep
 ) -> AdminSetOut:
     item_set = await service.patch_set(db, admin, id, body)
     return await _set_out(db, item_set)
 
 
 @router.delete("/sets/{id}", status_code=204)
-async def delete_set(id: int, admin: AdminDep, db: DbDep) -> None:
+async def delete_set(id: Int32Id, admin: AdminDep, db: DbDep) -> None:
     await service.delete_set(db, admin, id)
 
 
 @router.post("/sets/{id}/release", response_model=AdminSetOut)
-async def release_set(id: int, admin: AdminDep, db: DbDep) -> AdminSetOut:
+async def release_set(id: Int32Id, admin: AdminDep, db: DbDep) -> AdminSetOut:
     item_set = await service.release_set(db, admin, id, clock.now())
     return await _set_out(db, item_set)
 
 
 @router.post("/sets/{id}/retire", response_model=AdminSetOut)
-async def retire_set(id: int, admin: AdminDep, db: DbDep) -> AdminSetOut:
+async def retire_set(id: Int32Id, admin: AdminDep, db: DbDep) -> AdminSetOut:
     item_set = await service.retire_set(db, admin, id, clock.now())
     return await _set_out(db, item_set)
 
@@ -284,7 +288,7 @@ async def retire_set(id: int, admin: AdminDep, db: DbDep) -> AdminSetOut:
 
 @router.post("/sets/{id}/collections", response_model=AdminSetDetailOut, status_code=201)
 async def create_collection(
-    id: int, body: CollectionCreateIn, admin: AdminDep, db: DbDep
+    id: Int32Id, body: CollectionCreateIn, admin: AdminDep, db: DbDep
 ) -> AdminSetDetailOut:
     await service.create_collection(db, admin, id, body)
     item_set = await _get(db, ItemSet, id, _SET_NOT_FOUND)
@@ -293,7 +297,7 @@ async def create_collection(
 
 @router.patch("/collections/{id}", response_model=AdminSetDetailOut)
 async def patch_collection(
-    id: int, body: CollectionPatchIn, admin: AdminDep, db: DbDep
+    id: Int32Id, body: CollectionPatchIn, admin: AdminDep, db: DbDep
 ) -> AdminSetDetailOut:
     collection = await service.patch_collection(db, admin, id, body)
     item_set = await _get(db, ItemSet, collection.set_id, _SET_NOT_FOUND)
@@ -301,7 +305,7 @@ async def patch_collection(
 
 
 @router.delete("/collections/{id}", status_code=204)
-async def delete_collection(id: int, admin: AdminDep, db: DbDep) -> None:
+async def delete_collection(id: Int32Id, admin: AdminDep, db: DbDep) -> None:
     await service.delete_collection(db, admin, id)
 
 
@@ -310,7 +314,7 @@ async def delete_collection(id: int, admin: AdminDep, db: DbDep) -> None:
 
 @router.post("/sets/{id}/boards", response_model=ItemDefOut, status_code=201)
 async def create_board(
-    id: int, body: BoardCreateIn, admin: AdminDep, db: DbDep
+    id: Int32Id, body: BoardCreateIn, admin: AdminDep, db: DbDep
 ) -> ItemDefOut:
     item_def = await service.create_board(db, admin, id, body)
     item_set = await _get(db, ItemSet, item_def.set_id, _SET_NOT_FOUND)
@@ -331,7 +335,7 @@ async def list_item_defs(admin: AdminDep, db: DbDep) -> list[ItemDefOut]:
 
 @router.patch("/item-defs/{id}", response_model=ItemDefOut)
 async def patch_item_def(
-    id: int, body: ItemDefPatchIn, admin: AdminDep, db: DbDep
+    id: Int32Id, body: ItemDefPatchIn, admin: AdminDep, db: DbDep
 ) -> ItemDefOut:
     item_def = await service.patch_item_def(db, admin, id, body)
     item_set = await _get(db, ItemSet, item_def.set_id, _SET_NOT_FOUND)
@@ -344,7 +348,7 @@ async def patch_item_def(
 
 
 @router.delete("/item-defs/{id}", status_code=204)
-async def delete_item_def(id: int, admin: AdminDep, db: DbDep) -> None:
+async def delete_item_def(id: Int32Id, admin: AdminDep, db: DbDep) -> None:
     await service.delete_item_def(db, admin, id)
 
 
@@ -366,36 +370,36 @@ async def create_case(body: CaseCreateIn, admin: AdminDep, db: DbDep) -> AdminCa
 
 
 @router.patch("/cases/{id}", response_model=AdminCaseOut)
-async def patch_case(id: int, body: CasePatchIn, admin: AdminDep, db: DbDep) -> AdminCaseOut:
+async def patch_case(id: Int32Id, body: CasePatchIn, admin: AdminDep, db: DbDep) -> AdminCaseOut:
     case = await service.patch_case(db, admin, id, body)
     return (await _cases_out(db, [case]))[0]
 
 
 @router.delete("/cases/{id}", status_code=204)
-async def delete_case(id: int, admin: AdminDep, db: DbDep) -> None:
+async def delete_case(id: Int32Id, admin: AdminDep, db: DbDep) -> None:
     await service.delete_case(db, admin, id)
 
 
 @router.put("/cases/{id}/drops", response_model=AdminCaseOut)
-async def set_drops(id: int, body: DropsIn, admin: AdminDep, db: DbDep) -> AdminCaseOut:
+async def set_drops(id: Int32Id, body: DropsIn, admin: AdminDep, db: DbDep) -> AdminCaseOut:
     case = await service.set_drops(db, admin, id, body.root)
     return (await _cases_out(db, [case]))[0]
 
 
 @router.post("/cases/{id}/drops/auto", response_model=AdminCaseOut)
-async def auto_drops(id: int, body: AutoDropsIn, admin: AdminDep, db: DbDep) -> AdminCaseOut:
+async def auto_drops(id: Int32Id, body: AutoDropsIn, admin: AdminDep, db: DbDep) -> AdminCaseOut:
     case = await service.auto_drops(db, admin, id, body.set_ids, body.collection_ids)
     return (await _cases_out(db, [case]))[0]
 
 
 @router.post("/cases/{id}/publish", response_model=AdminCaseOut)
-async def publish_case(id: int, admin: AdminDep, db: DbDep) -> AdminCaseOut:
+async def publish_case(id: Int32Id, admin: AdminDep, db: DbDep) -> AdminCaseOut:
     case = await service.publish_case(db, admin, id, clock.now())
     return (await _cases_out(db, [case]))[0]
 
 
 @router.post("/cases/{id}/unpublish", response_model=AdminCaseOut)
-async def unpublish_case(id: int, admin: AdminDep, db: DbDep) -> AdminCaseOut:
+async def unpublish_case(id: Int32Id, admin: AdminDep, db: DbDep) -> AdminCaseOut:
     case = await service.unpublish_case(db, admin, id)
     return (await _cases_out(db, [case]))[0]
 
@@ -432,7 +436,7 @@ async def put_daily_pool(
 
 
 @router.post("/users/{id}/grant-item", response_model=ItemOut)
-async def grant_item(id: int, body: GrantItemIn, admin: AdminDep, db: DbDep) -> ItemOut:
+async def grant_item(id: Int64Id, body: GrantItemIn, admin: AdminDep, db: DbDep) -> ItemOut:
     item_id = await service.grant_item(
         db, admin, id, body.item_def_id, body.case_id, clock.now()
     )

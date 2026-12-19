@@ -224,9 +224,10 @@ async def test_dep_success_and_fail(alice, bob, rng) -> None:
         assert roll.input["from"] == "N"
         assert roll.outcome["success"] is True
 
-    # Завершаем партию (после депа обязателен ход), чтобы начать новую.
-    resp = await alice.post(f"/api/v1/games/{game_id}/move", json={"uci": "e2e4"})
-    assert resp.status_code == 200, resp.text
+    # Деп завершает ход — очередь сразу переходит к чёрным.
+    assert state["turn"] == "black"
+    assert state["ply"] == 1
+    assert state["deps"]["used_this_turn"] is False
     resp = await bob.post(f"/api/v1/games/{game_id}/resign")
     assert resp.status_code == 200, resp.text
 
@@ -250,13 +251,16 @@ async def test_dep_once_per_turn_and_limit(alice, bob, rng) -> None:
     resp = await alice.post(dep_url, json={"square": "b1", "target": "Q"})
     assert resp.status_code == 200, resp.text
     assert resp.json()["success"] is False
+    assert resp.json()["state"]["turn"] == "black"
 
+    # Повторный деп и обычный ход белых в тот же ход запрещены (ход перешёл чёрным).
     resp = await alice.post(dep_url, json={"square": "b1", "target": "Q"})
     assert resp.status_code == 400
-    assert resp.json()["error"]["code"] == "DEP_ALREADY_USED_THIS_TURN"
-
+    assert resp.json()["error"]["code"] == "NOT_YOUR_TURN"
     resp = await alice.post(move_url, json={"uci": "e2e4"})
-    assert resp.status_code == 200
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "NOT_YOUR_TURN"
+
     resp = await bob.post(move_url, json={"uci": "e7e5"})
     assert resp.status_code == 200
 
@@ -265,12 +269,10 @@ async def test_dep_once_per_turn_and_limit(alice, bob, rng) -> None:
     assert resp.status_code == 200, resp.text
     assert resp.json()["success"] is True
     assert {"square": "b2", "piece": "N", "color": "white"} in resp.json()["state"]["board"]
-
-    resp = await alice.post(move_url, json={"uci": "b2d3"})
-    assert resp.status_code == 200, resp.text
+    assert resp.json()["state"]["turn"] == "black"
 
     # Ход чёрных: депить нельзя.
-    resp = await alice.post(dep_url, json={"square": "d3", "target": "Q"})
+    resp = await alice.post(dep_url, json={"square": "b2", "target": "Q"})
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "NOT_YOUR_TURN"
 
@@ -281,7 +283,7 @@ async def test_dep_once_per_turn_and_limit(alice, bob, rng) -> None:
         gid = uuid.UUID(game_id)
         fen = (await db.get(Game, gid)).fen
     await set_fen(game_id, fen, white_deps=10)
-    resp = await alice.post(dep_url, json={"square": "d3", "target": "Q"})
+    resp = await alice.post(dep_url, json={"square": "b2", "target": "Q"})
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "DEP_LIMIT_REACHED"
 
@@ -290,12 +292,17 @@ async def test_dep_once_per_turn_and_limit(alice, bob, rng) -> None:
 
 async def test_dep_engine_errors(alice, bob, rng) -> None:
     game_id = await start_game(alice, bob, rng)
-    await set_fen(game_id, "4k3/8/4P3/8/8/8/8/4K3 w - - 0 1")
     dep_url = f"/api/v1/games/{game_id}/dep"
 
-    resp = await alice.post(dep_url, json={"square": "e6", "target": "Q"})
+    await set_fen(game_id, "4k3/8/8/8/8/8/3N4/r3K3 w - - 0 1")
+    resp = await alice.post(dep_url, json={"square": "d2", "target": "Q"})
     assert resp.status_code == 400
-    assert resp.json()["error"]["code"] == "WOULD_CHECK_OPPONENT"
+    assert resp.json()["error"]["code"] == "IN_CHECK"
+
+    await set_fen(game_id, "4r2k/8/8/8/8/8/4N3/4K3 w - - 0 1")
+    resp = await alice.post(dep_url, json={"square": "e2", "target": "Q"})
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "WOULD_LEAVE_KING_IN_CHECK"
 
     resp = await alice.post(dep_url, json={"square": "e1", "target": "Q"})
     assert resp.status_code == 400
@@ -306,15 +313,15 @@ async def test_dep_engine_errors(alice, bob, rng) -> None:
     assert count == 0
 
 
-async def test_dep_selfmate_finishes_game(alice, bob, rng) -> None:
+async def test_dep_checkmate_finishes_game(alice, bob, rng) -> None:
     game_id = await start_game(alice, bob, rng)
-    await set_fen(game_id, "k7/8/8/8/8/8/6PP/r2N3K w - - 0 1", ply=20)
-    rng.values = [0.99]
-    resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "d1", "target": "R"})
+    await set_fen(game_id, "4P1k1/5ppp/8/8/8/8/8/7K w - - 0 1", ply=20)
+    rng.values = [0.0]
+    resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "e8", "target": "R"})
     assert resp.status_code == 200, resp.text
     state = resp.json()["state"]
     assert state["status"] == "finished"
-    assert state["result"] == "black"
+    assert state["result"] == "white"
     assert state["end_reason"] == "checkmate"
 
     async with SessionLocal() as db:
@@ -323,15 +330,15 @@ async def test_dep_selfmate_finishes_game(alice, bob, rng) -> None:
         win_rows = (await db.scalars(select(Ledger).where(Ledger.reason == "game_win"))).all()
         white = await db.get(User, game.white_id)
         black = await db.get(User, game.black_id)
-    assert game.white_elo_after == 1184
-    assert game.black_elo_after == 1216
-    assert game.white_reward == 0
-    assert game.black_reward == 100
+    assert game.white_elo_after == 1216
+    assert game.black_elo_after == 1184
+    assert game.white_reward == 100
+    assert game.black_reward == 0
     assert len(win_rows) == 1
-    assert win_rows[0].user_id == game.black_id
+    assert win_rows[0].user_id == game.white_id
     assert win_rows[0].delta == 100
-    assert white.elo == 1184
-    assert black.elo == 1216
+    assert white.elo == 1216
+    assert black.elo == 1184
 
 
 async def test_dep_options_endpoint(alice, bob, rng) -> None:
@@ -361,7 +368,7 @@ async def test_dep_options_endpoint(alice, bob, rng) -> None:
     resp = await alice.get(url)
     data = resp.json()
     assert data["available"] is False
-    assert data["unavailable_reason"] == "DEP_ALREADY_USED_THIS_TURN"
+    assert data["unavailable_reason"] == "NOT_YOUR_TURN"
     assert data["deps_left"] == 9
     # После конверсии коня b1 в ферзя депо-способных белых фигур осталось 13.
     assert len(data["pieces"]) == 13
@@ -607,6 +614,28 @@ async def test_publish_after_commit(alice, bob, rng) -> None:
     await pubsub.aclose()
 
 
+async def test_draw_offer_cleared_by_opponent_dep(alice, bob, rng, db) -> None:
+    game_id = await start_game(alice, bob, rng)
+    gid = uuid.UUID(game_id)
+
+    async def draw_offer_by() -> str | None:
+        await db.rollback()
+        return (await db.get(Game, gid)).draw_offer_by
+
+    assert (await alice.post(f"/api/v1/games/{game_id}/move", json={"uci": "e2e4"})).status_code == 200
+    assert (await alice.post(f"/api/v1/games/{game_id}/draw/offer")).status_code == 200
+    assert await draw_offer_by() == "white"
+
+    rng.values = [0.99]
+    resp = await bob.post(f"/api/v1/games/{game_id}/dep", json={"square": "b8", "target": "Q"})
+    assert resp.status_code == 200, resp.text
+    assert await draw_offer_by() is None
+
+    resp = await bob.post(f"/api/v1/games/{game_id}/draw/accept")
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "NO_DRAW_OFFER"
+
+
 async def test_abort_blocked_after_turn1_dep_and_timeout_is_rated(alice, bob, rng, frozen) -> None:
     import app.core.clock as clock
     from app.worker import tick_clocks
@@ -615,14 +644,16 @@ async def test_abort_blocked_after_turn1_dep_and_timeout_is_rated(alice, bob, rn
     rng.values = [0.99]  # fail dep
     resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})
     assert resp.status_code == 200, resp.text
+    assert resp.json()["state"]["turn"] == "black"
 
     # После депа бесплатный abort запрещён даже при ply < 2.
     resp_abort = await alice.post(f"/api/v1/games/{game_id}/abort")
     assert resp_abort.status_code == 400
     assert resp_abort.json()["error"]["code"] == "ABORT_NOT_ALLOWED"
 
-    # Истечение abort_deadline после депа засчитывает поражение по времени, а не бесплатный abort.
-    frozen.advance(35)
+    # После ответа чёрных запускаются часы; просрочка белых — поражение по времени (timeout).
+    assert (await bob.post(f"/api/v1/games/{game_id}/move", json={"uci": "e7e5"})).status_code == 200
+    frozen.advance(185)
     await tick_clocks(clock.now())
     state = (await alice.get(f"/api/v1/games/{game_id}")).json()
     assert state["status"] == "finished"
@@ -656,7 +687,6 @@ async def test_black_afk_after_white_turn1_dep_aborts_without_elo_loss(alice, bo
     game_id = await start_game(alice, bob, rng)
     rng.values = [0.0]
     assert (await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})).status_code == 200
-    assert (await alice.post(f"/api/v1/games/{game_id}/move", json={"uci": "e2e4"})).status_code == 200
 
     # Чёрные (black_deps == 0) не делают ни хода, ни депа до abort_deadline -> аннулирование без потери Elo.
     frozen.advance(35)

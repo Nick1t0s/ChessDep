@@ -9,7 +9,7 @@ else
   echo "chessdep: HTTP mode (no certs in /etc/nginx/certs)"
 fi
 HTTPS_PORT="${HTTPS_PORT:-8443}"
-SERVER_NAME_TRIMMED="$(printf '%s' "${SERVER_NAME:-}" | tr -d ' \t\r\n')"
+SERVER_NAME_TRIMMED="$(printf '%s' "${SERVER_NAME:-}" | tr -d ' \t\r\n' | tr '[:upper:]' '[:lower:]')"
 if [ -n "$SERVER_NAME_TRIMMED" ]; then
   HTTP_HOST_CHECK="if (\$host != \"${SERVER_NAME_TRIMMED}\") { return 444; }"
   REDIRECT_HOST="$SERVER_NAME_TRIMMED"

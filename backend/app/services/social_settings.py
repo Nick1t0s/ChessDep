@@ -1,16 +1,22 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, or_, select
+import app.core.clock as clock
+from sqlalchemy import BigInteger, and_, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
-from app.models.game import ActivePlayer, Game
-from app.models.social import Friendship, UserBlock, UserSocialSettings
+from app.models.game import ActivePlayer, Game, Invite
+from app.models.social import Friendship, InviteDelivery, Notification, UserBlock, UserSocialSettings
 from app.models.user import User
 from app.redis import redis_client
 from app.schemas.social import DEFAULT_NOTIFICATION_SETTINGS
+
+
+async def lock_social_user(db: AsyncSession, user_id: int) -> None:
+    """Advisory-лок для социальных операций/инвайтов (отдельное пространство ключей от lock_user_lifecycle)."""
+    await db.execute(select(func.pg_advisory_xact_lock(cast(-(user_id + 10_000), BigInteger))))
 
 _CONTACT_BLOCKED = AppError(403, "CONTACT_BLOCKED", "Пользователь заблокирован")
 _CANNOT_BLOCK_SELF = AppError(400, "CANNOT_BLOCK_SELF", "Нельзя заблокировать себя")
@@ -64,6 +70,7 @@ async def update_social_settings(
     match_invites: str | None = None,
     notifications: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
+    await lock_social_user(db, user_id)
     await get_or_create_social_settings(db, user_id)
 
     settings = await db.scalar(
@@ -147,8 +154,8 @@ async def batch_get_presence(
         mode = mode_map.get(uid, "online")
         active_gid = active_game_map.get(uid)
 
-        # DND при активной игре сохраняет game_id, чтобы зрители могли смотреть партию
-        if has_hb and mode == "dnd":
+        # DND сохраняется при активной игре даже после истечения 70с heartbeat
+        if mode == "dnd" and (has_hb or active_gid is not None):
             result[uid] = ("dnd", active_gid)
         elif active_gid is not None:
             result[uid] = ("in_game", active_gid)
@@ -234,6 +241,58 @@ async def block_user(db: AsyncSession, blocker_id: int, target_login: str) -> No
         raise _CANNOT_BLOCK_SELF
 
     low_id, high_id = (blocker_id, target.id) if blocker_id < target.id else (target.id, blocker_id)
+    now = clock.now()
+    await lock_social_user(db, low_id)
+    await lock_social_user(db, high_id)
+
+    # Блокируем и аннулируем все неиспользованные таргетированные инвайты/реванши между парой
+    # до блокировки users (порядок: lock_user_lifecycle -> invites -> invite_deliveries -> users).
+    targeted_invites = list(
+        (
+            await db.scalars(
+                select(Invite)
+                .where(
+                    Invite.game_id.is_(None),
+                    or_(
+                        and_(Invite.creator_id == blocker_id, Invite.target_user_id == target.id),
+                        and_(Invite.creator_id == target.id, Invite.target_user_id == blocker_id),
+                    ),
+                )
+                .order_by(Invite.code)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+    affected_codes: set[str] = set()
+    for inv in targeted_invites:
+        affected_codes.add(inv.code)
+        if inv.expires_at > now:
+            inv.expires_at = now
+
+    pair_deliveries = list(
+        (
+            await db.scalars(
+                select(InviteDelivery)
+                .join(Invite, Invite.code == InviteDelivery.code)
+                .where(
+                    Invite.game_id.is_(None),
+                    or_(
+                        and_(Invite.creator_id == blocker_id, InviteDelivery.recipient_id == target.id),
+                        and_(Invite.creator_id == target.id, InviteDelivery.recipient_id == blocker_id),
+                    ),
+                )
+                .order_by(InviteDelivery.code, InviteDelivery.recipient_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+    for deliv in pair_deliveries:
+        affected_codes.add(deliv.code)
+        if deliv.status == "pending":
+            deliv.status = "declined"
+
     await db.scalars(
         select(User)
         .where(User.id.in_([low_id, high_id]))
@@ -257,6 +316,44 @@ async def block_user(db: AsyncSession, blocker_id: int, target_login: str) -> No
     )
     if existing is None:
         db.add(UserBlock(blocker_id=blocker_id, blocked_id=target.id))
+
+    # Помечаем прочитанными непрочитанные социальные уведомления между парой
+    pair_cond = or_(
+        and_(
+            Notification.user_id == blocker_id,
+            or_(
+                Notification.data["actor_id"].astext == str(target.id),
+                Notification.data["requester_id"].astext == str(target.id),
+            ),
+        ),
+        and_(
+            Notification.user_id == target.id,
+            or_(
+                Notification.data["actor_id"].astext == str(blocker_id),
+                Notification.data["requester_id"].astext == str(blocker_id),
+            ),
+        ),
+    )
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.read.is_(False),
+            Notification.kind.in_(("friend_request", "match_invite")),
+            pair_cond,
+        )
+        .values(read=True)
+    )
+    if affected_codes:
+        await db.execute(
+            update(Notification)
+            .where(
+                Notification.read.is_(False),
+                Notification.kind == "match_invite",
+                Notification.user_id.in_([blocker_id, target.id]),
+                Notification.data["invite_code"].astext.in_(list(affected_codes)),
+            )
+            .values(read=True)
+        )
     await db.flush()
 
 
@@ -298,22 +395,22 @@ async def get_user_social_profile(
             "game_id": game_id,
         }
 
-    if target.is_banned:
-        return {
-            "id": target.id,
-            "login": target.login,
-            "relationship": "unavailable",
-            "blocked_by_me": False,
-            "presence": "offline",
-            "game_id": None,
-        }
-
     blocked_by_me = await db.scalar(
         select(UserBlock.id).where(
             UserBlock.blocker_id == current_user.id,
             UserBlock.blocked_id == target.id,
         )
     ) is not None
+
+    if target.is_banned:
+        return {
+            "id": target.id,
+            "login": target.login,
+            "relationship": "unavailable",
+            "blocked_by_me": blocked_by_me,
+            "presence": "offline",
+            "game_id": None,
+        }
 
     blocked_by_them = await db.scalar(
         select(UserBlock.id).where(

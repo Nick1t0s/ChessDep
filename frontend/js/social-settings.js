@@ -4,7 +4,7 @@ import { initLayout } from './layout.js';
 import { toast } from './toast.js';
 import { sendPresenceHeartbeat } from './presence.js';
 
-await initLayout({ auth: 'required', active: 'friends' });
+await initLayout({ auth: 'required', active: 'settings' });
 
 const main = h('main', { class: 'wrap-wide social-page settings-page' });
 document.body.appendChild(main);
@@ -393,13 +393,19 @@ function createUnblockButton(userId, login) {
   return btn;
 }
 
+let blocksSeq = 0;
+
 async function refreshBlocks() {
+  const seq = ++blocksSeq;
   try {
     const res = await api('GET', '/me/blocks');
+    if (seq !== blocksSeq) return;
     blocks = (res && res.items) || [];
     renderSettings();
   } catch (err) {
-    toast((err && err.message) || 'Ошибка обновления чёрного списка', 'error');
+    if (seq === blocksSeq) {
+      toast((err && err.message) || 'Ошибка обновления чёрного списка', 'error');
+    }
   }
 }
 

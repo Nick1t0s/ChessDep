@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.models import InventoryItem, ItemTransfer, User
+from app.models.social import Notification
 from app.schemas.gifts import GiftOut, GiftsPage
 from app.schemas.market import ListingItemOut
 from app.services.economy import lock_user
@@ -156,6 +157,15 @@ async def list_gifts(
                 ItemTransfer.seen.is_(False),
             )
             .values(seen=True)
+        )
+        await db.execute(
+            update(Notification)
+            .where(
+                Notification.user_id == user.id,
+                Notification.kind == "gift",
+                Notification.read.is_(False),
+            )
+            .values(read=True)
         )
     next_cursor = result[-1].id if len(result) == limit else None
     return GiftsPage(items=result, next_cursor=next_cursor)

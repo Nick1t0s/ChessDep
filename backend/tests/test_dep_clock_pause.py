@@ -19,14 +19,18 @@ async def test_dep_pauses_running_clock(alice, bob, rng, frozen) -> None:
     resp = await bob.post(f"/api/v1/games/{game_id}/move", json={"uci": "e7e5"})
     assert resp.status_code == 200, resp.text
     frozen.advance(5)
-    before = (await _state(alice, game_id))["clocks"]["white_ms"]
+    before_white = (await _state(alice, game_id))["clocks"]["white_ms"]
+    before_black = (await _state(alice, game_id))["clocks"]["black_ms"]
     rng.values = [0.0]
     resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})
     assert resp.status_code == 200, resp.text
+    # Белые получили инкремент (3+2 -> +2000ms), ход перешёл к чёрным, часы чёрных на паузе 3с.
+    assert resp.json()["state"]["clocks"]["white_ms"] == before_white + 2000
+    assert resp.json()["state"]["turn"] == "black"
     frozen.advance(2)
-    assert (await _state(alice, game_id))["clocks"]["white_ms"] == before
+    assert (await _state(alice, game_id))["clocks"]["black_ms"] == before_black
     frozen.advance(2)
-    assert (await _state(alice, game_id))["clocks"]["white_ms"] == before - 1000
+    assert (await _state(alice, game_id))["clocks"]["black_ms"] == before_black - 1000
 
 
 async def test_dep_extends_abort_deadline(alice, bob, rng, frozen) -> None:

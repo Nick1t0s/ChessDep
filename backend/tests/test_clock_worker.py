@@ -114,6 +114,14 @@ async def test_rebuild_deadlines(alice, bob, rng, frozen) -> None:
     assert abs(score - expected_score) < 1
 
 
+async def test_rebuild_deadlines_does_not_overwrite_newer_version(alice, bob, rng) -> None:
+    game_id = await start_game(alice, bob, rng)
+    await redis_client.set(f"clock:deadline_ver:{game_id}", "999")
+    await redis_client.zadd("clock:deadlines", {game_id: 123456})
+    await rebuild_deadlines()
+    assert await redis_client.zscore("clock:deadlines", game_id) == 123456
+
+
 async def test_tick_clocks_skips_broken_entries(alice, bob, rng, frozen) -> None:
     game_id = await start_game(alice, bob, rng)
     for client, uci in ((alice, "e2e4"), (bob, "e7e5")):

@@ -2,7 +2,7 @@ import uuid
 from typing import Annotated, Literal
 
 import app.core.clock as clock
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -81,8 +81,8 @@ async def _active_game_ids(
 async def list_users(
     admin: AdminDep,
     db: DbDep,
-    q: str | None = None,
-    page: Annotated[int, Query(ge=1)] = 1,
+    q: Annotated[str | None, Query(pattern=r"^[^\x00]*$")] = None,
+    page: Annotated[int, Query(ge=1, le=100_000)] = 1,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> AdminUsersOut:
     filters = []
@@ -110,7 +110,11 @@ async def list_users(
 
 
 @router.get("/users/{user_id}", response_model=AdminUserDetailOut)
-async def get_user(user_id: int, admin: AdminDep, db: DbDep) -> AdminUserDetailOut:
+async def get_user(
+    user_id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
+    admin: AdminDep,
+    db: DbDep,
+) -> AdminUserDetailOut:
     user = await db.get(User, user_id)
     if user is None:
         raise _USER_NOT_FOUND
@@ -153,20 +157,32 @@ async def get_user(user_id: int, admin: AdminDep, db: DbDep) -> AdminUserDetailO
 
 
 @router.post("/users/{user_id}/ban")
-async def ban_user(user_id: int, body: BanIn, admin: AdminDep, db: DbDep) -> dict:
+async def ban_user(
+    user_id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
+    body: BanIn,
+    admin: AdminDep,
+    db: DbDep,
+) -> dict:
     user = await admin_service.ban_user(db, admin, user_id, body.reason, clock.now())
     return _user_out(user, None).model_dump()
 
 
 @router.post("/users/{user_id}/unban")
-async def unban_user(user_id: int, admin: AdminDep, db: DbDep) -> dict:
+async def unban_user(
+    user_id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
+    admin: AdminDep,
+    db: DbDep,
+) -> dict:
     user = await admin_service.unban_user(db, admin, user_id, clock.now())
     return _user_out(user, None).model_dump()
 
 
 @router.post("/users/{user_id}/balance")
 async def adjust_balance(
-    user_id: int, body: BalanceIn, admin: AdminDep, db: DbDep
+    user_id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
+    body: BalanceIn,
+    admin: AdminDep,
+    db: DbDep,
 ) -> dict:
     balance = await admin_service.adjust_balance(
         db, admin, user_id, body.delta, body.comment
@@ -210,7 +226,7 @@ async def put_setting(
 async def list_rolls(
     admin: AdminDep,
     db: DbDep,
-    user_id: int | None = None,
+    user_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     kind: Literal["dep", "case_open", "upgrade", "daily_reward"] | None = None,
     before_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -276,8 +292,8 @@ async def list_market(
     admin: AdminDep,
     db: DbDep,
     status: Literal["active", "sold", "cancelled"] | None = None,
-    seller_id: int | None = None,
-    before_id: int | None = None,
+    seller_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
+    before_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict:
     query = select(MarketListing).order_by(MarketListing.id.desc())
@@ -311,7 +327,10 @@ async def list_market(
 
 @router.post("/market/listings/{listing_id}/cancel")
 async def cancel_listing(
-    listing_id: int, body: CancelIn, admin: AdminDep, db: DbDep
+    listing_id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
+    body: CancelIn,
+    admin: AdminDep,
+    db: DbDep,
 ) -> dict:
     listing = await admin_service.cancel_listing_by_admin(
         db, admin, listing_id, body.reason
@@ -327,7 +346,7 @@ async def cancel_listing(
 async def list_audit(
     admin: AdminDep,
     db: DbDep,
-    before_id: int | None = None,
+    before_id: Annotated[int | None, Query(ge=1, le=9_223_372_036_854_775_807)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict:
     query = select(AdminAudit, User.login).outerjoin(User, User.id == AdminAudit.admin_id)

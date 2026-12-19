@@ -467,3 +467,13 @@ async def test_lost_item_slot_gets_base_skin(alice) -> None:
     assert loadout["wP"]["bound"] is True
     assert loadout["wP"]["id"] != ids[0]
     assert loadout["complete"] is True
+
+
+async def test_concurrent_unequip_is_idempotent(alice) -> None:
+    import asyncio
+
+    res = await asyncio.gather(
+        alice.put("/api/v1/loadout/wP", json={"inventory_item_id": None}),
+        alice.put("/api/v1/loadout/wP", json={"inventory_item_id": None}),
+    )
+    assert [r.status_code for r in res] == [200, 200]

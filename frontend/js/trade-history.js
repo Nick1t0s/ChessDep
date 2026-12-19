@@ -12,8 +12,10 @@ document.body.appendChild(main);
 main.appendChild(h('h1', { class: 'page-title' }, 'История сделок'));
 
 const urlParams = new URLSearchParams(location.search);
-let currentDefId = urlParams.get('item_def_id') || '';
-let currentDirection = urlParams.get('direction') || 'all';
+const rawDefId = urlParams.get('item_def_id') || '';
+let currentDefId = /^[1-9]\d*$/.test(rawDefId) && Number(rawDefId) <= 2147483647 ? rawDefId : '';
+const rawDirection = urlParams.get('direction') || 'all';
+let currentDirection = ['all', 'buy', 'sell'].includes(rawDirection) ? rawDirection : 'all';
 
 // --- Сводка ---
 const summaryGrid = h('div', { class: 'th-summary-grid' });

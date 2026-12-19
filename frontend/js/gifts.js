@@ -4,7 +4,7 @@ import { initLayout } from './layout.js';
 import { toast } from './toast.js';
 import { invItemCard } from './items.js';
 
-const me = await initLayout({ auth: 'required', active: '' });
+const me = await initLayout({ auth: 'required', active: 'gifts' });
 
 const main = h('main', { class: 'wrap-wide gifts' });
 

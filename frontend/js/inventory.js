@@ -53,6 +53,7 @@ main.append(
 
 let sort = 'rarity';
 let itemsSeq = 0;
+let loadoutSeq = 0;
 
 await loadAll();
 
@@ -67,13 +68,15 @@ async function loadAll() {
 }
 
 async function loadLoadout() {
+  const seq = ++loadoutSeq;
   let loadout;
   try {
     loadout = await api('GET', '/loadout');
   } catch (e) {
-    toast(e.message, 'error');
+    if (seq === loadoutSeq) toast(e.message, 'error');
     return;
   }
+  if (seq !== loadoutSeq) return;
   clear(whiteSlots);
   clear(blackSlots);
   clear(boardSlots);
@@ -363,7 +366,7 @@ function giftModal(item) {
         label: 'Подарить',
         kind: 'gold',
         onClick: () => {
-          const btn = document.querySelector('.modal .btn-gold');
+          const btn = document.querySelector('.modal .m-btnrow .btn-gold');
           submitGift(btn);
           return false; // Synchronous return false blocks modal auto-close!
         },

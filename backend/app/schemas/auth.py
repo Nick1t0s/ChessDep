@@ -19,7 +19,7 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    login: constr(min_length=1, max_length=64)
+    login: constr(min_length=1, max_length=64, pattern=r"^[^\x00]+$")
     password: constr(min_length=1, max_length=128)
 
 

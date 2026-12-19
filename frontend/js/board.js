@@ -168,11 +168,30 @@ export function createBoard(
 
   function getSquareByCoordinates(x, y) {
     const rect = board.getBoundingClientRect();
-    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) {
+    let padL = 0;
+    let padR = 0;
+    let padT = 0;
+    let padB = 0;
+    if (typeof getComputedStyle === 'function') {
+      const cs = getComputedStyle(board);
+      padL = parseFloat(cs.paddingLeft) || 0;
+      padR = parseFloat(cs.paddingRight) || 0;
+      padT = parseFloat(cs.paddingTop) || 0;
+      padB = parseFloat(cs.paddingBottom) || 0;
+    }
+    const innerLeft = rect.left + padL;
+    const innerTop = rect.top + padT;
+    const innerWidth = rect.width - padL - padR;
+    const innerHeight = rect.height - padT - padB;
+    if (
+      innerWidth <= 0 || innerHeight <= 0
+      || x < innerLeft || x >= innerLeft + innerWidth
+      || y < innerTop || y >= innerTop + innerHeight
+    ) {
       return null;
     }
-    const col = Math.floor((x - rect.left) / (rect.width / 8));
-    const row = Math.floor((y - rect.top) / (rect.height / 8));
+    const col = Math.floor((x - innerLeft) / (innerWidth / 8));
+    const row = Math.floor((y - innerTop) / (innerHeight / 8));
     if (col < 0 || col > 7 || row < 0 || row > 7) return null;
 
     const rank = currentOrientation === 'white' ? 8 - row : row + 1;
@@ -201,6 +220,10 @@ export function createBoard(
     if (!dragActive) {
       const dist = Math.hypot(e.clientX - startX, e.clientY - startY);
       if (dist < DRAG_THRESHOLD) return;
+      if (typeof canDrag === 'function' && !canDrag(currentSourceSquare)) {
+        cleanupDrag();
+        return;
+      }
 
       dragActive = true;
       startDragVisuals(currentSourceSquare, currentSourceBtn, e.clientX, e.clientY);

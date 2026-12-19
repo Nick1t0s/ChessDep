@@ -312,8 +312,8 @@ async def test_admin_rolls_events_market_audit(alice, bob, admin, rng) -> None:
     resp = await admin.get(f"/api/v1/admin/rolls?user_id={bob_id}&kind=dep")
     assert resp.json()["items"] == []
 
-    # Ход конём, чтобы events содержали два события по порядку seq.
-    resp = await alice.post(f"/api/v1/games/{game_id}/move", json={"uci": "e2d4"})
+    # После депа белых ход сразу у чёрных — ответ чёрных даёт второе событие в events.
+    resp = await bob.post(f"/api/v1/games/{game_id}/move", json={"uci": "e7e5"})
     assert resp.status_code == 200, resp.text
 
     resp = await admin.get(f"/api/v1/admin/games/{game_id}/events")

@@ -74,7 +74,7 @@ class BrowseOut(BaseModel):
 class ListingCreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    item_id: int
+    item_id: int = Field(ge=1, le=9_223_372_036_854_775_807)
     price: int = Field(ge=1, le=10_000_000)
 
 

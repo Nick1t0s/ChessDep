@@ -176,6 +176,7 @@ export function createFriendPicker({ onSelect, searchAll = true, selectedId = nu
     try {
       const data = await api('GET', '/users/search?q=' + encodeURIComponent(queryText));
       if (reqId !== searchReqId) return; // Stale-response guard
+      loadError = null;
       displayedItems = Array.isArray(data?.items) ? data.items : [];
     } catch (err) {
       if (reqId !== searchReqId) return;

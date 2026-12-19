@@ -31,7 +31,7 @@ class DepResolution:
     chance: float
     chance_text: str
     roll_value: float
-    board: chess.Board    # позиция после исхода; ход всё ещё за тем же игроком
+    board: chess.Board    # позиция после исхода; ход передан сопернику
 
 
 def dep_chance(from_letter: str, to_letter: str, multiplier: float) -> float:
@@ -56,15 +56,18 @@ def apply_dep_outcome(board: chess.Board, square: int, target: int | None) -> ch
     if target is not None:
         b.set_piece_at(square, chess.Piece(target, color))
     b.castling_rights = b.clean_castling_rights()
-    if b.ep_square is not None and not b.has_legal_en_passant():
-        b.ep_square = None
+    b.ep_square = None
     b.halfmove_clock = 0
+    b.turn = not color
+    if color == chess.BLACK:
+        b.fullmove_number += 1
     return b
 
 
-def _gives_check(b: chess.Board) -> bool:
-    king = b.king(not b.turn)
-    return king is not None and b.is_attacked_by(b.turn, king)
+def _leaves_own_king_in_check(b: chess.Board) -> bool:
+    # После apply_dep_outcome b.turn уже равен сопернику; not b.turn — депавший игрок.
+    own_king = b.king(not b.turn)
+    return own_king is not None and b.is_attacked_by(b.turn, own_king)
 
 
 def validate_dep(board: chess.Board, square_name: str, target_letter: str) -> tuple[int, int]:
@@ -78,9 +81,11 @@ def validate_dep(board: chess.Board, square_name: str, target_letter: str) -> tu
     to_type = LETTER_TO_TYPE.get(target_letter)
     if to_type is None or to_type not in DEP_TARGETS[piece.piece_type]:
         raise EngineError("DEP_INVALID_TARGET")
-    if _gives_check(apply_dep_outcome(board, sq, to_type)) or \
-            _gives_check(apply_dep_outcome(board, sq, None)):
-        raise EngineError("WOULD_CHECK_OPPONENT")
+    if board.is_check():
+        raise EngineError("IN_CHECK")
+    if _leaves_own_king_in_check(apply_dep_outcome(board, sq, to_type)) or \
+            _leaves_own_king_in_check(apply_dep_outcome(board, sq, None)):
+        raise EngineError("WOULD_LEAVE_KING_IN_CHECK")
     return sq, to_type
 
 
@@ -99,9 +104,9 @@ def list_dep_options(board: chess.Board, multiplier: float) -> list[DepPieceOpti
                 validate_dep(board, chess.square_name(sq), to_letter)
                 allowed, reason = True, None
             except EngineError as exc:
-                if exc.code != "WOULD_CHECK_OPPONENT":
+                if exc.code not in ("IN_CHECK", "WOULD_LEAVE_KING_IN_CHECK"):
                     raise
-                allowed, reason = False, "WOULD_CHECK_OPPONENT"
+                allowed, reason = False, exc.code
             targets.append(DepTarget(piece=to_letter, chance=chance,
                                      chance_text=format_chance(chance),
                                      allowed=allowed, reason=reason))

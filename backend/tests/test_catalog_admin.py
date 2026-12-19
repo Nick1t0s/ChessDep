@@ -215,6 +215,10 @@ async def test_base_set_protected(admin, client) -> None:
     assert resp.status_code == 200
     assert "base" not in [s["code"] for s in resp.json()]
 
+    resp = await admin.patch("/api/v1/admin/sets/1", json={"name": "Hacked Base"})
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "SET_IS_BASE"
+
 
 async def test_item_def_patch(admin) -> None:
     item_set = await create_set(admin)

@@ -8,6 +8,7 @@ from app.chess_engine import format_chance
 
 INT32_MAX = 2_147_483_647
 INT32_MIN = -2_147_483_648
+INT64_MAX = 9_223_372_036_854_775_807
 
 Rarity = Literal["common", "uncommon", "rare", "epic", "legendary", "mythic"]
 PieceType = Literal["P", "N", "B", "R", "Q", "K"]
@@ -262,7 +263,14 @@ class UpgradeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     input_ids: conlist(int, min_length=1, max_length=50)  # type: ignore[valid-type]
-    target_def_id: int
+    target_def_id: int = Field(ge=1, le=INT32_MAX)
+
+    @model_validator(mode="after")
+    def check_input_id_bounds(self) -> "UpgradeIn":
+        for item_id in self.input_ids:
+            if item_id < 1 or item_id > INT64_MAX:
+                raise ValueError("input_ids вне допустимого диапазона")
+        return self
 
 
 class UpgradePreviewOut(BaseModel):
@@ -292,7 +300,7 @@ class UpgradeOut(BaseModel):
 class LoadoutPutIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    inventory_item_id: int | None
+    inventory_item_id: int | None = Field(default=None, ge=1, le=INT64_MAX)
 
 
 # --- Админка каталога (входы) ------------------------------------------------
@@ -397,8 +405,8 @@ class CaseCreateIn(BaseModel):
     price: int = Field(ge=1, le=10_000_000)
     sort: int = Field(default=0, ge=INT32_MIN, le=INT32_MAX)
     kind: CaseKind
-    set_id: int | None = None
-    collection_id: int | None = None
+    set_id: int | None = Field(default=None, ge=1, le=INT32_MAX)
+    collection_id: int | None = Field(default=None, ge=1, le=INT32_MAX)
     stock_limit: int | None = Field(default=None, ge=1, le=INT32_MAX)
     sale_starts_at: AwareDatetime | None = None
     sale_ends_at: AwareDatetime | None = None
@@ -443,7 +451,7 @@ class CasePatchIn(BaseModel):
 class DropIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    item_def_id: int
+    item_def_id: int = Field(ge=1, le=INT32_MAX)
     weight: int = Field(ge=1, le=INT32_MAX)
 
 
@@ -468,13 +476,19 @@ class AutoDropsIn(BaseModel):
             raise ValueError("Повторяющиеся set_ids")
         if len(set(self.collection_ids)) != len(self.collection_ids):
             raise ValueError("Повторяющиеся collection_ids")
+        for sid in self.set_ids:
+            if sid < 1 or sid > INT32_MAX:
+                raise ValueError("set_ids вне допустимого диапазона")
+        for cid in self.collection_ids:
+            if cid < 1 or cid > INT32_MAX:
+                raise ValueError("collection_ids вне допустимого диапазона")
         return self
 
 
 class DailyPoolEntryIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    case_id: int
+    case_id: int = Field(ge=1, le=INT32_MAX)
     weight: int = Field(ge=1, le=INT32_MAX)
 
 
@@ -492,8 +506,8 @@ class DailyPoolIn(RootModel[list[DailyPoolEntryIn]]):
 class GrantItemIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    item_def_id: int | None = None
-    case_id: int | None = None
+    item_def_id: int | None = Field(default=None, ge=1, le=INT32_MAX)
+    case_id: int | None = Field(default=None, ge=1, le=INT32_MAX)
 
     @model_validator(mode="after")
     def exactly_one(self) -> "GrantItemIn":

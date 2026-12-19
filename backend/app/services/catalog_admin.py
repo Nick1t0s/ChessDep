@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import BigInteger, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -104,12 +104,41 @@ async def create_set(
     return item_set
 
 
+async def _lock_catalog(db: AsyncSession) -> None:
+    await db.execute(select(func.pg_advisory_xact_lock(cast(-1001, BigInteger))))
+
+
+async def _lock_set(db: AsyncSession, set_id: int) -> ItemSet:
+    item_set = await db.scalar(
+        select(ItemSet)
+        .where(ItemSet.id == set_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if item_set is None:
+        raise SET_NOT_FOUND
+    return item_set
+
+
+async def _lock_case(db: AsyncSession, case_id: int) -> Case:
+    case = await db.scalar(
+        select(Case)
+        .where(Case.id == case_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if case is None:
+        raise CASE_NOT_FOUND
+    return case
+
+
 async def patch_set(
     db: AsyncSession, admin: User, set_id: int, body: SetPatchIn
 ) -> ItemSet:
-    item_set = await db.get(ItemSet, set_id)
-    if item_set is None:
-        raise SET_NOT_FOUND
+    await _lock_catalog(db)
+    item_set = await _lock_set(db, set_id)
+    if item_set.is_base:
+        raise SET_IS_BASE
     fields = body.model_fields_set
     if "name" in fields:
         item_set.name = body.name
@@ -126,9 +155,8 @@ async def patch_set(
 
 
 async def delete_set(db: AsyncSession, admin: User, set_id: int) -> None:
-    item_set = await db.get(ItemSet, set_id)
-    if item_set is None:
-        raise SET_NOT_FOUND
+    await _lock_catalog(db)
+    item_set = await _lock_set(db, set_id)
     if item_set.is_base:
         raise SET_IS_BASE
     if item_set.status != "draft":
@@ -151,9 +179,8 @@ async def delete_set(db: AsyncSession, admin: User, set_id: int) -> None:
 async def release_set(
     db: AsyncSession, admin: User, set_id: int, now: datetime
 ) -> ItemSet:
-    item_set = await db.get(ItemSet, set_id)
-    if item_set is None:
-        raise SET_NOT_FOUND
+    await _lock_catalog(db)
+    item_set = await _lock_set(db, set_id)
     if item_set.is_base:
         raise SET_IS_BASE
     if item_set.status != "draft":
@@ -177,9 +204,8 @@ async def release_set(
 async def retire_set(
     db: AsyncSession, admin: User, set_id: int, now: datetime
 ) -> ItemSet:
-    item_set = await db.get(ItemSet, set_id)
-    if item_set is None:
-        raise SET_NOT_FOUND
+    await _lock_catalog(db)
+    item_set = await _lock_set(db, set_id)
     if item_set.is_base:
         raise SET_IS_BASE
     if item_set.status != "released":
@@ -266,9 +292,13 @@ async def create_collection(
 async def patch_collection(
     db: AsyncSession, admin: User, collection_id: int, body: CollectionPatchIn
 ) -> Collection:
+    await _lock_catalog(db)
     collection = await db.get(Collection, collection_id)
     if collection is None:
         raise COLLECTION_NOT_FOUND
+    item_set = await _lock_set(db, collection.set_id)
+    if item_set.is_base:
+        raise SET_IS_BASE
     fields = body.model_fields_set
     if "name" in fields:
         collection.name = body.name
@@ -328,12 +358,15 @@ async def create_board(
 async def patch_item_def(
     db: AsyncSession, admin: User, item_def_id: int, body: ItemDefPatchIn
 ) -> ItemDef:
+    await _lock_catalog(db)
     item_def = await db.get(ItemDef, item_def_id)
     if item_def is None:
         raise ITEM_DEF_NOT_FOUND
-    item_set = await db.get(ItemSet, item_def.set_id)
+    item_set = await _lock_set(db, item_def.set_id)
+    if item_set.is_base:
+        raise SET_IS_BASE
     fields = body.model_fields_set
-    if "rarity" in fields and (item_set is None or item_set.status != "draft"):
+    if "rarity" in fields and item_set.status != "draft":
         raise ITEM_DEF_LOCKED
     if "asset" in fields:
         if body.asset is None:
@@ -408,9 +441,7 @@ async def create_case(db: AsyncSession, admin: User, body: CaseCreateIn) -> Case
 
 
 async def patch_case(db: AsyncSession, admin: User, case_id: int, body: CasePatchIn) -> Case:
-    case = await db.get(Case, case_id)
-    if case is None:
-        raise CASE_NOT_FOUND
+    case = await _lock_case(db, case_id)
     fields = body.model_fields_set
     stock_limit = body.stock_limit if "stock_limit" in fields else case.stock_limit
     if stock_limit is not None and stock_limit < case.sold_count:
@@ -438,9 +469,8 @@ async def patch_case(db: AsyncSession, admin: User, case_id: int, body: CasePatc
 
 
 async def delete_case(db: AsyncSession, admin: User, case_id: int) -> None:
-    case = await db.get(Case, case_id)
-    if case is None:
-        raise CASE_NOT_FOUND
+    await _lock_catalog(db)
+    case = await _lock_case(db, case_id)
     if case.status != "draft":
         raise CASE_LOCKED
     await db.execute(delete(CaseDrop).where(CaseDrop.case_id == case.id))
@@ -450,9 +480,7 @@ async def delete_case(db: AsyncSession, admin: User, case_id: int) -> None:
 
 
 async def _draft_case(db: AsyncSession, case_id: int) -> Case:
-    case = await db.get(Case, case_id)
-    if case is None:
-        raise CASE_NOT_FOUND
+    case = await _lock_case(db, case_id)
     if case.status != "draft":
         raise CASE_LOCKED
     return case
@@ -474,6 +502,7 @@ async def _allowed_def_ids(db: AsyncSession, case: Case) -> set[int]:
 async def set_drops(
     db: AsyncSession, admin: User, case_id: int, drops: list[DropIn]
 ) -> Case:
+    await _lock_catalog(db)
     case = await _draft_case(db, case_id)
     allowed = await _allowed_def_ids(db, case)
     if any(d.item_def_id not in allowed for d in drops):
@@ -501,12 +530,26 @@ async def auto_drops(
     set_ids: list[int],
     collection_ids: list[int],
 ) -> Case:
+    await _lock_catalog(db)
     case = await _draft_case(db, case_id)
     if case.kind == "set":
+        item_set = await _lock_set(db, case.set_id)
+        if item_set.is_base:
+            raise SET_IS_BASE
+        if item_set.status == "retired":
+            raise DROP_ITEM_NOT_AVAILABLE
         skins = list(
             (await db.scalars(select(ItemDef).where(ItemDef.set_id == case.set_id))).all()
         )
     elif case.kind == "collection":
+        collection = await db.get(Collection, case.collection_id)
+        if collection is None:
+            raise COLLECTION_NOT_FOUND
+        item_set = await _lock_set(db, collection.set_id)
+        if item_set.is_base:
+            raise SET_IS_BASE
+        if item_set.status == "retired":
+            raise DROP_ITEM_NOT_AVAILABLE
         skins = list(
             (
                 await db.scalars(
@@ -584,9 +627,8 @@ async def auto_drops(
 
 
 async def publish_case(db: AsyncSession, admin: User, case_id: int, now: datetime) -> Case:
-    case = await db.get(Case, case_id)
-    if case is None:
-        raise CASE_NOT_FOUND
+    await _lock_catalog(db)
+    case = await _lock_case(db, case_id)
     if case.status == "on_sale":
         raise CASE_NOT_READY
     drops_count = await db.scalar(
@@ -611,9 +653,8 @@ async def publish_case(db: AsyncSession, admin: User, case_id: int, now: datetim
 
 
 async def unpublish_case(db: AsyncSession, admin: User, case_id: int) -> Case:
-    case = await db.get(Case, case_id)
-    if case is None:
-        raise CASE_NOT_FOUND
+    await _lock_catalog(db)
+    case = await _lock_case(db, case_id)
     if case.status != "on_sale":
         raise CASE_NOT_ON_SALE
     case.status = "off_sale"

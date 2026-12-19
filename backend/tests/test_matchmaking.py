@@ -792,3 +792,30 @@ async def test_status_returns_match_committed_during_poll(alice, bob, monkeypatc
         "time_control": "3+2",
         "mode": "dep",
     }
+
+
+async def test_enqueue_lua_respects_active_claim(alice) -> None:
+    alice_id = await _user_id("alice")
+    q = await alice.post("/api/v1/matchmaking/queue", json={"time_control": "3+2", "mode": "dep"})
+    assert q.status_code == 202, q.text
+    ticket = await redis_client.get(f"mm:ticket:{alice_id}")
+    assert ticket is not None
+    await redis_client.lrem(_queue_key("3+2"), 0, str(alice_id))
+    await redis_client.set(f"mm:claim:{alice_id}", ticket, ex=5)
+
+    # Другой режим/контроль при активном claim -> 409 QUEUE_CONFLICT, claim не удалён.
+    conflict = await alice.post(
+        "/api/v1/matchmaking/queue", json={"time_control": "5+0", "mode": "classic"}
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "QUEUE_CONFLICT"
+    assert await redis_client.get(f"mm:claim:{alice_id}") == ticket
+    assert await redis_client.get(f"mm:ticket:{alice_id}") == ticket
+
+    # Тот же режим/контроль -> продление без сброса claim и ticket.
+    renew = await alice.post(
+        "/api/v1/matchmaking/queue", json={"time_control": "3+2", "mode": "dep"}
+    )
+    assert renew.status_code == 202
+    assert await redis_client.get(f"mm:claim:{alice_id}") == ticket
+    assert await redis_client.get(f"mm:ticket:{alice_id}") == ticket

@@ -146,6 +146,7 @@ def downgrade() -> None:
     )
     op.drop_index("uq_market_listings_active_item", table_name="market_listings")
     op.drop_table("market_listings")
+    op.execute("DELETE FROM ledger WHERE reason IN ('market_buy', 'market_sale')")
     op.execute(
         f"ALTER TABLE ledger DROP CONSTRAINT ck_ledger_reason_whitelist, "
         f"ADD CONSTRAINT ck_ledger_reason_whitelist {_OLD_REASONS}"

@@ -145,7 +145,9 @@ async def buy_listing(db: AsyncSession, buyer: User, listing_id: int, now) -> Ma
     item = await lock_item_any(db, listing.item_id)
     # Пользователи — строго по возрастанию id (лоты → предметы уже заблокированы).
     for user_id in sorted({buyer.id, seller_id}):
-        await lock_user(db, user_id)
+        locked_user = await lock_user(db, user_id)
+        if user_id == buyer.id and locked_user.is_banned:
+            raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
     price = listing.price
     await apply_delta(db, buyer.id, -price, "market_buy", ref=str(listing.id))
     market_fee = await get_setting(db, "market_fee")
@@ -211,7 +213,7 @@ def _apply_filters(
         )
         .outerjoin(
             ItemSet,
-            ItemSet.id == func.coalesce(ItemDef.set_id, Case.set_id),
+            ItemSet.id == func.coalesce(ItemDef.set_id, Case.set_id, Collection.set_id),
         )
     )
     if kind == "case":

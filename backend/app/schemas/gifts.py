@@ -27,7 +27,7 @@ class GiftsPage(BaseModel):
 class GiftIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    item_id: int
+    item_id: int = Field(ge=1, le=9_223_372_036_854_775_807)
     to_login: constr(min_length=1, max_length=64)  # type: ignore[valid-type]
     note: constr(max_length=140) | None = None  # type: ignore[misc]
 

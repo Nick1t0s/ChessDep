@@ -4,42 +4,56 @@ import sys
 
 from sqlalchemy import select
 
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.models import AdminAudit, User
+from app.services.economy import lock_user, lock_user_lifecycle
 
 
 async def make_admin(login: str) -> bool:
-    async with SessionLocal() as db:
-        async with db.begin():
-            user = await db.scalar(select(User).where(User.login == login))
-            if user is None:
-                return False
-            user.role = "admin"
-            db.add(
-                AdminAudit(
-                    admin_id=None,
-                    action="cli_make_admin",
-                    target=login,
+    try:
+        async with SessionLocal() as db:
+            async with db.begin():
+                user = await db.scalar(select(User).where(User.login == login))
+                if user is None:
+                    return False
+                await lock_user_lifecycle(db, user.id)
+                locked = await lock_user(db, user.id)
+                if locked.is_banned:
+                    print("Нельзя выдать права администратора заблокированному пользователю", file=sys.stderr)
+                    return False
+                locked.role = "admin"
+                db.add(
+                    AdminAudit(
+                        admin_id=None,
+                        action="cli_make_admin",
+                        target=login,
+                    )
                 )
-            )
-    return True
+        return True
+    finally:
+        await engine.dispose()
 
 
 async def revoke_admin(login: str) -> bool:
-    async with SessionLocal() as db:
-        async with db.begin():
-            user = await db.scalar(select(User).where(User.login == login))
-            if user is None:
-                return False
-            user.role = "user"
-            db.add(
-                AdminAudit(
-                    admin_id=None,
-                    action="cli_revoke_admin",
-                    target=login,
+    try:
+        async with SessionLocal() as db:
+            async with db.begin():
+                user = await db.scalar(select(User).where(User.login == login))
+                if user is None:
+                    return False
+                await lock_user_lifecycle(db, user.id)
+                locked = await lock_user(db, user.id)
+                locked.role = "user"
+                db.add(
+                    AdminAudit(
+                        admin_id=None,
+                        action="cli_revoke_admin",
+                        target=login,
+                    )
                 )
-            )
-    return True
+        return True
+    finally:
+        await engine.dispose()
 
 
 def main(argv: list[str] | None = None) -> int:

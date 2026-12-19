@@ -143,9 +143,9 @@ async function main() {
   const chatBox = h('div', { class: 'chat-box' });
   const chatCard = h('div', { class: 'card chat-card' }, h('h4', { class: 'card-title' }, 'Чат'), chatBox);
 
-  const actionsCard = h('div', { class: 'card actions-card' }, btnDep, btnDraw, btnResign, btnAbort, connIndicator);
+  const actionsCard = h('div', { class: 'card actions-card' }, btnDep, btnDraw, btnResign, btnAbort);
 
-  const sideCol = h('div', { class: 'side-col' }, drawBanner, depPanel, actionsCard, movesCard, chatCard);
+  const sideCol = h('div', { class: 'side-col' }, connIndicator, drawBanner, depPanel, actionsCard, movesCard, chatCard);
 
   const gameMain = h('main', { class: 'game-main' },
     h('div', { class: 'match-grid' },
@@ -569,6 +569,7 @@ async function main() {
     if ((state.mode ?? 'dep') === 'classic') return 'DEP_DISABLED';
     if (state.status !== 'active') return 'GAME_NOT_ACTIVE';
     if (state.turn !== state.you) return 'NOT_YOUR_TURN';
+    if (state.check_square !== null && state.check_square !== undefined) return 'IN_CHECK';
     if (state.deps.used_this_turn) return 'DEP_ALREADY_USED_THIS_TURN';
     if (myDepsUsed() >= state.deps.limit) return 'DEP_LIMIT_REACHED';
     return null;
@@ -629,9 +630,12 @@ async function main() {
     enqueue(async () => {
       try {
         const opts = await api('GET', '/games/' + id + '/dep-options');
-        if (state !== null && opts.available === false) {
+        if (state === null || viewing !== null || state.status !== 'active' || state.turn !== state.you) {
+          return;
+        }
+        if (opts.available === false) {
           toast(DEP_REASON_RU[opts.unavailable_reason] ?? 'Деп недоступен', 'error');
-        } else if (state !== null) {
+        } else {
           depOptions = opts;
           depPiece = null;
           depTarget = null;
@@ -682,7 +686,7 @@ async function main() {
       depPanel.hidden = false;
       const title = h('h4', { class: 'card-title' }, 'Деп: выберите фигуру');
       const riskNote = h('p', { class: 'dep-risk-note' },
-        'Выберите фигуру на доске или в списке. Риск: при неудаче фигура сгорит.'
+        'Выберите фигуру на доске или в списке. Деп тратит ход; при неудаче фигура сгорит.'
       );
       const grid = h('div', { class: 'dep-grid' });
 
@@ -723,7 +727,7 @@ async function main() {
         glyph(depPiece.piece, state.you) + ' ' + (PIECE_NAME_RU[depPiece.piece] ?? depPiece.piece) + ' ' + depPiece.square + ' → цель депа'
       );
       const riskNote = h('p', { class: 'dep-risk-note' },
-        'Нажмите фигуру для депа. Деп выполняется сразу. Риск: при неудаче фигура сгорит.'
+        'Нажмите фигуру для депа. Деп выполняется сразу и тратит ход; при неудаче фигура сгорит.'
       );
       const grid = h('div', { class: 'dep-grid' });
 
@@ -978,7 +982,7 @@ async function main() {
   async function onResign() {
     if (!actionClickable()) return;
     const ok = await confirmModal('Сдаться?', 'Партия будет засчитана как поражение.', 'Сдаться', 'danger');
-    if (!ok) return;
+    if (!ok || !actionClickable()) return;
     busy = true;
     updateButtons();
     enqueue(async () => {
@@ -1001,7 +1005,7 @@ async function main() {
     if (mode !== 'idle') cancelDep();
     viewing = ev;
     moves.select(ev.seq);
-    const moveNum = ev.kind === 'dep' ? Math.floor(ev.ply / 2) + 1 : Math.floor((ev.ply - 1) / 2) + 1;
+    const moveNum = Math.max(1, Math.floor(((ev.ply ?? 1) - 1) / 2) + 1);
     viewBannerText.textContent = 'Просмотр позиции · ход ' + moveNum;
     viewBanner.hidden = false;
     updateCheckBanner();

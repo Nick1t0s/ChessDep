@@ -304,8 +304,15 @@ class TestContext:
                 data = json.loads(request.post_data or '{}')
                 self.post_deps.append(data)
                 self.current_state['version'] += 1
+                self.current_state['ply'] += 1
+                self.current_state['turn'] = 'black'
+                self.current_state['legal_moves'] = []
                 self.current_state['deps']['white_used'] += 1
-                self.current_state['deps']['used_this_turn'] = True
+                self.current_state['deps']['used_this_turn'] = False
+                self.current_state['last_action'] = {
+                    'kind': 'dep', 'square': data.get('square', 'e2'),
+                    'from': 'P', 'to': data.get('target', 'N'), 'success': True,
+                }
                 res = {
                     'from': 'P', 'to': data.get('target', 'N'), 'square': data.get('square', 'e2'),
                     'chance': 0.5, 'chance_text': '50%', 'roll_value': 0.2, 'success': True,
@@ -605,14 +612,22 @@ def run_tests(root_dir: str, artifacts_dir: str, headless: bool, chromium_path: 
             risk_modal = page.locator('button:has-text("Рискнуть"), button:has-text("Депнуть")')
             assert risk_modal.count() == 0 or not risk_modal.first.is_visible(), 'Redundant confirm modal shown'
 
-            # Wait for dep FX to finish and ensure own piece is draggable / interactive again
+            # Wait for dep FX to finish: after dep it is black's turn so white cannot drag
             try:
                 page.locator('.dep-overlay').wait_for(state='detached', timeout=4000)
             except Exception:
                 pass
             page.wait_for_timeout(200)
             sq_e2 = page.locator('.sq[data-square="e2"]')
-            assert 'draggable' in (sq_e2.get_attribute('class') or ''), 'Drag remained disabled after dep FX'
+            assert 'draggable' not in (sq_e2.get_attribute('class') or ''), 'White stayed draggable on black turn after dep'
+            # Simulate turn returning to white via WS state update -> draggable again
+            tc.current_state['version'] += 1
+            tc.current_state['ply'] += 1
+            tc.current_state['turn'] = 'white'
+            tc.current_state['legal_moves'] = ['e2e3', 'e2e4']
+            tc.send_ws_state(tc.current_state)
+            page.wait_for_timeout(150)
+            assert 'draggable' in (sq_e2.get_attribute('class') or ''), 'Drag remained disabled after turn returned'
             tc.assert_no_errors()
         check('Dep panel immediate POST without confirm', t_dep_panel)
 
@@ -645,12 +660,17 @@ def run_tests(root_dir: str, artifacts_dir: str, headless: bool, chromium_path: 
         m_tc = TestContext(m_page, artifacts_dir, game_id)
 
         def t_mobile_screenshots() -> None:
-            m_tc.current_state = make_game_state(game_id=game_id, check_square='e1')
+            m_tc.current_state = make_game_state(game_id=game_id, version=1, check_square='e1')
             m_page.goto(game_url)
             m_tc.wait_board()
             m_page.screenshot(path=os.path.join(artifacts_dir, 'mobile_check_banner.png'))
 
             btn_dep = m_page.locator('button:has-text("Деп")').first
+            assert btn_dep.is_disabled(), 'Dep button must be disabled while in check'
+
+            # Clear check via WS state before opening dep panel screenshot
+            m_tc.send_ws_state(make_game_state(game_id=game_id, version=2, check_square=None))
+            m_page.wait_for_timeout(150)
             btn_dep.click()
             m_page.wait_for_timeout(150)
             # Pick source e2 via bottom sheet panel or board

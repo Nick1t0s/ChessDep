@@ -90,28 +90,31 @@ def test_options_black_to_move() -> None:
         assert o.square[1] in ("7", "8")
 
 
-def test_dep_forbidden_direct_check() -> None:
+def test_dep_allows_direct_check_to_opponent() -> None:
     fen = "4k3/8/4P3/8/8/8/8/4K3 w - - 0 1"
-    assert opts(fen)["e6"] == {"N": True, "B": True, "R": False, "Q": False}
+    assert opts(fen)["e6"] == {"N": True, "B": True, "R": True, "Q": True}
     details = option_details(fen, "e6")
-    assert details["R"] == "WOULD_CHECK_OPPONENT"
-    assert details["Q"] == "WOULD_CHECK_OPPONENT"
-    assert details["N"] is None
-    assert details["B"] is None
-    with pytest.raises(EngineError) as exc_info:
-        validate_dep(chess.Board(fen), "e6", "Q")
-    assert exc_info.value.code == "WOULD_CHECK_OPPONENT"
+    assert details["R"] is None
+    assert details["Q"] is None
+    resolution = resolve_dep(chess.Board(fen), "e6", "Q", roll_value=0.0, multiplier=1.0)
+    assert resolution.success
+    assert resolution.board.turn == chess.BLACK
+    assert resolution.board.is_check()
 
 
-def test_dep_forbidden_discovered_check_on_fail() -> None:
+def test_dep_allows_discovered_check_on_fail() -> None:
     fen = "4k3/3N4/2B5/8/8/8/8/4K3 w - - 0 1"
-    assert opts(fen)["d7"] == {"R": False, "Q": False}
+    assert opts(fen)["d7"] == {"R": True, "Q": True}
     assert opts(fen)["c6"] == {"R": True, "Q": True}
+    resolution = resolve_dep(chess.Board(fen), "d7", "Q", roll_value=0.99, multiplier=1.0)
+    assert not resolution.success
+    assert resolution.board.turn == chess.BLACK
+    assert resolution.board.is_check()
 
 
 def test_dep_on_en_passant_position() -> None:
     fen = "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2"
-    assert opts(fen)["e5"] == {"N": True, "B": True, "R": False, "Q": False}
+    assert opts(fen)["e5"] == {"N": True, "B": True, "R": True, "Q": True}
 
 
 # --- Ошибки валидации ---------------------------------------------------------
@@ -144,8 +147,16 @@ def test_dep_success_replaces_piece() -> None:
     assert piece is not None
     assert piece.color == chess.WHITE
     assert piece.piece_type == chess.QUEEN
-    assert resolution.board.turn == chess.WHITE
+    assert resolution.board.turn == chess.BLACK
+    assert resolution.board.fullmove_number == 1
     assert b.fen() == chess.STARTING_FEN
+
+
+def test_dep_black_increments_fullmove_number() -> None:
+    b = apply_move(chess.Board(chess.STARTING_FEN), "e2e4").board
+    resolution = resolve_dep(b, "b8", "Q", roll_value=0.0, multiplier=1.0)
+    assert resolution.board.turn == chess.WHITE
+    assert resolution.board.fullmove_number == 2
 
 
 def test_dep_fail_removes_piece() -> None:
@@ -168,51 +179,51 @@ def test_dep_roll_boundary() -> None:
         resolve_dep(chess.Board(fen), "a2", "R", roll_value=-0.01, multiplier=1.0)
 
 
-def test_dep_allowed_self_discovered_check() -> None:
+def test_dep_forbidden_self_discovered_check() -> None:
     fen = "4r2k/8/8/8/8/8/4N3/4K3 w - - 0 1"
-    assert opts(fen)["e2"] == {"R": True, "Q": True}
-    b = chess.Board(fen)
-    resolution = resolve_dep(b, "e2", "Q", roll_value=0.99, multiplier=1.0)
-    assert not resolution.success
-    board = resolution.board
-    assert board.is_check()
-    assert len(list(board.legal_moves)) > 0
-    assert game_outcome(board) is None
+    assert opts(fen)["e2"] == {"R": False, "Q": False}
+    assert option_details(fen, "e2") == {
+        "R": "WOULD_LEAVE_KING_IN_CHECK",
+        "Q": "WOULD_LEAVE_KING_IN_CHECK",
+    }
+    with pytest.raises(EngineError) as exc_info:
+        validate_dep(chess.Board(fen), "e2", "Q")
+    assert exc_info.value.code == "WOULD_LEAVE_KING_IN_CHECK"
 
 
-def test_dep_allowed_while_in_check() -> None:
+def test_dep_forbidden_while_in_check() -> None:
     fen = "4k3/8/8/8/8/8/3N4/r3K3 w - - 0 1"
-    assert opts(fen)["d2"] == {"R": True, "Q": True}
     b = chess.Board(fen)
     assert b.is_check()
-    resolution = resolve_dep(b, "d2", "Q", roll_value=0.99, multiplier=1.0)
-    assert not resolution.success
-    board = resolution.board
-    assert board.is_check()
-    assert len(list(board.legal_moves)) > 0
+    assert opts(fen)["d2"] == {"R": False, "Q": False}
+    assert option_details(fen, "d2") == {"R": "IN_CHECK", "Q": "IN_CHECK"}
+    with pytest.raises(EngineError) as exc_info:
+        validate_dep(b, "d2", "Q")
+    assert exc_info.value.code == "IN_CHECK"
 
 
-def test_dep_fail_leads_to_selfmate() -> None:
-    fen = "k7/8/8/8/8/8/6PP/r2N3K w - - 0 1"
-    assert opts(fen)["d1"] == {"R": True, "Q": True}
-    b = chess.Board(fen)
-    resolution = resolve_dep(b, "d1", "R", roll_value=0.99, multiplier=1.0)
-    assert not resolution.success
-    assert game_outcome(resolution.board) == Outcome(result="black", end_reason="checkmate")
-    b = chess.Board(fen)
-    resolution = resolve_dep(b, "d1", "R", roll_value=0.0, multiplier=1.0)
+def test_dep_success_leads_to_checkmate_opponent() -> None:
+    mate_fen = "4P1k1/5ppp/8/8/8/8/8/7K w - - 0 1"
+    b = chess.Board(mate_fen)
+    assert not b.is_check()
+    resolution = resolve_dep(b, "e8", "R", roll_value=0.0, multiplier=1.0)
     assert resolution.success
+    assert game_outcome(resolution.board) == Outcome(result="white", end_reason="checkmate")
+    b = chess.Board(mate_fen)
+    resolution = resolve_dep(b, "e8", "R", roll_value=0.99, multiplier=1.0)
+    assert not resolution.success
     assert game_outcome(resolution.board) is None
 
 
-def test_dep_fail_leads_to_stalemate() -> None:
-    fen = "N7/8/8/8/8/7p/5k1P/7K w - - 0 1"
+def test_dep_fail_leads_to_stalemate_opponent() -> None:
+    # До депа у чёрных есть b3xa2; после сгорания a2 — пат (a8 зажат Qb6, b3 упёрт в Kb2).
+    fen = "k7/8/1Q6/8/8/1p6/PK6/8 w - - 0 1"
     b = chess.Board(fen)
-    resolution = resolve_dep(b, "a8", "Q", roll_value=0.99, multiplier=1.0)
+    resolution = resolve_dep(b, "a2", "R", roll_value=0.99, multiplier=1.0)
     assert not resolution.success
     assert game_outcome(resolution.board) == Outcome(result="draw", end_reason="stalemate")
     b = chess.Board(fen)
-    resolution = resolve_dep(b, "a8", "Q", roll_value=0.0, multiplier=1.0)
+    resolution = resolve_dep(b, "a2", "R", roll_value=0.0, multiplier=1.0)
     assert resolution.success
     assert game_outcome(resolution.board) is None
 

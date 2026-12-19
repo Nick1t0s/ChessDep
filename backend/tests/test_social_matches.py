@@ -278,3 +278,97 @@ async def test_social_regressions_invites_rematch_blocks_and_bounds(
     assert (await alice.post("/api/v1/notifications/99999999999999999999/read")).status_code == 422
     assert (await alice.get(f"/api/v1/games/{game_id}/events?after_seq=3000000000")).status_code == 422
     assert (await alice.get("/api/v1/me/games?before=2026-01-01T00:00:00")).status_code == 422
+    assert (await alice.post("/api/v1/invites/abc%00/accept")).status_code == 404
+    assert (await alice.get("/api/v1/users/bob%00")).status_code == 404
+    assert (await alice.get("/api/v1/market?def_id=3000000000")).status_code == 422
+    assert (await alice.get("/api/v1/market?set=%00")).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_mutual_rematch_closes_other_and_cancel_clears_unread(
+    alice: AsyncClient, bob: AsyncClient, rng
+):
+    await alice.post("/api/v1/friends/requests", json={"login": "bob"})
+    alice_id = (await alice.get("/api/v1/me")).json()["id"]
+    bob_id = (await bob.get("/api/v1/me")).json()["id"]
+    await bob.post(f"/api/v1/friends/requests/{alice_id}/accept")
+
+    # M15: отмена инвайта помечает непрочитанные уведомления прочитанными.
+    inv = await alice.post("/api/v1/invites", json={"time_control": "3+2"})
+    assert inv.status_code == 200
+    inv_code = inv.json()["code"]
+    assert (await alice.post(f"/api/v1/invites/{inv_code}/send", json={"friend_id": bob_id})).status_code == 200
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] == 1
+    assert (await alice.delete(f"/api/v1/invites/{inv_code}")).status_code == 204
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] == 0
+
+    # M14: взаимный реванш создаёт 2 инвайта, принятие одного закрывает второй.
+    game1 = await start_game(alice, bob, rng)
+    await bob.post(f"/api/v1/games/{game1}/resign")
+    r_a = await alice.post(f"/api/v1/games/{game1}/rematch")
+    r_b = await bob.post(f"/api/v1/games/{game1}/rematch")
+    assert r_a.status_code == 200 and r_b.status_code == 200
+    code_a = r_a.json()["code"]
+    code_b = r_b.json()["code"]
+    acc = await alice.post(f"/api/v1/invites/{code_b}/accept")
+    assert acc.status_code == 200
+    game2 = acc.json()["game_id"]
+    await bob.post(f"/api/v1/games/{game2}/resign")
+    stale = await bob.post(f"/api/v1/invites/{code_a}/accept")
+    assert stale.status_code == 400
+    assert stale.json()["error"]["code"] == "INVITE_EXPIRED"
+
+
+@pytest.mark.asyncio
+async def test_block_invalidates_pending_invite_and_dnd_persists_in_game(
+    alice: AsyncClient, bob: AsyncClient, rng
+):
+    from app.db import SessionLocal
+    from app.redis import redis_client
+    from app.services.social_settings import batch_get_presence
+
+    alice_id = (await alice.get("/api/v1/me")).json()["id"]
+    bob_id = (await bob.get("/api/v1/me")).json()["id"]
+    await alice.post("/api/v1/friends/requests", json={"login": "bob"})
+    await bob.post(f"/api/v1/friends/requests/{alice_id}/accept")
+
+    inv = await alice.post("/api/v1/invites", json={"time_control": "3+2"})
+    code = inv.json()["code"]
+    assert (await alice.post(f"/api/v1/invites/{code}/send", json={"friend_id": bob_id})).status_code == 200
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] >= 1
+
+    # H6: блок отменяет инвайт (нельзя принять даже после разблокировки) и чистит unread-count.
+    assert (await bob.post("/api/v1/me/blocks", json={"login": "alice"})).status_code == 204
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] == 0
+    assert (await bob.delete(f"/api/v1/me/blocks/{alice_id}")).status_code == 204
+    stale = await bob.post(f"/api/v1/invites/{code}/accept")
+    assert stale.status_code == 400
+    assert stale.json()["error"]["code"] in ("INVITE_DECLINED", "INVITE_EXPIRED")
+
+    # M13: DND сохраняется при активной игре даже без Redis heartbeat.
+    await alice.patch("/api/v1/me/social-settings", json={"presence_mode": "dnd"})
+    game_id = await start_game(alice, bob, rng)
+    await redis_client.delete(f"presence:{alice_id}")
+    async with SessionLocal() as db:
+        pres = await batch_get_presence(db, [alice_id])
+    assert pres[alice_id] == ("dnd", game_id)
+
+
+@pytest.mark.asyncio
+async def test_banned_blocked_profile_and_invite_rate_limit(
+    alice: AsyncClient, bob: AsyncClient, admin: AsyncClient
+):
+    bob_id = (await bob.get("/api/v1/me")).json()["id"]
+    assert (await alice.post("/api/v1/me/blocks", json={"login": "bob"})).status_code == 204
+    assert (await admin.post(f"/api/v1/admin/users/{bob_id}/ban", json={"reason": "t"})).status_code == 200
+
+    # L8: blocked_by_me остаётся True для забаненного пользователя.
+    prof = await alice.get("/api/v1/users/bob/social")
+    assert prof.status_code == 200
+    assert prof.json()["blocked_by_me"] is True
+    assert prof.json()["relationship"] == "unavailable"
+
+    # L2: POST /invites ограничен 20/мин.
+    statuses = [(await alice.post("/api/v1/invites", json={"time_control": "3+2"})).status_code for _ in range(21)]
+    assert statuses[:20] == [200] * 20
+    assert statuses[20] == 429

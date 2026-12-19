@@ -1,10 +1,11 @@
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, update
 
-from app.api.ws import _authenticate_ws, _is_session_active, _pubsub_loop
+from app.api.ws import _authenticate_ws, _client_loop, _is_session_active, _pubsub_loop
 from app.config import settings
 from app.db import SessionLocal
 from app.models import Session as SessionModel
@@ -84,7 +85,7 @@ async def test_ws_updates_session_last_seen_at(alice, bob, rng) -> None:
     stale_3 = await _age_user_sessions(alice_id, 120)
     ws = _FakeWebSocket()
     pubsub_conn = _FakePubSub([{"type": "message", "data": json.dumps({"version": 1})}])
-    await _pubsub_loop(ws, pubsub_conn, game_id, alice_id, alice_token)
+    await _pubsub_loop(ws, asyncio.Lock(), pubsub_conn, game_id, alice_id, alice_token)
     assert len(ws.sent) == 1
     assert ws.sent[0]["type"] == "state"
     seen_3 = await _latest_last_seen(alice_id)
@@ -101,3 +102,49 @@ async def test_ws_updates_session_last_seen_at(alice, bob, rng) -> None:
     assert await _authenticate_ws(game_id, alice_token) is None
     assert await _is_session_active(alice_token) is False
     assert await _latest_last_seen(alice_id) == stale_4
+
+
+async def test_ws_chat_rechecks_ban_immediately_and_ignores_bad_frames(alice, bob, rng) -> None:
+    alice_id = await _user_id("alice")
+    alice_token = alice.cookies.get(settings.cookie_name)
+    assert alice_token is not None
+    game_id = uuid.UUID(await start_game(alice, bob, rng))
+
+    # M6: забаненный клиент не получает чат даже сразу после подключения (< 15s).
+    async with SessionLocal() as db:
+        async with db.begin():
+            user = await db.get(User, alice_id)
+            assert user is not None
+            user.is_banned = True
+    ws = _FakeWebSocket()
+    pubsub_conn = _FakePubSub(
+        [{"type": "message", "data": json.dumps({"chat": {"login": "bob", "text": "secret"}})}]
+    )
+    await _pubsub_loop(ws, asyncio.Lock(), pubsub_conn, game_id, alice_id, alice_token)
+    assert ws.sent == []
+    assert ws.closed_codes == [4403]
+
+    # M7: битый JSON и бинарный фрейм не роняют _client_loop.
+    class _FrameWS(_FakeWebSocket):
+        def __init__(self, frames: list[dict]) -> None:
+            super().__init__()
+            self._frames = list(frames)
+
+        async def receive(self) -> dict:
+            return self._frames.pop(0)
+
+    bob_token = bob.cookies.get(settings.cookie_name)
+    assert bob_token is not None
+    frame_ws = _FrameWS(
+        [
+            {"type": "websocket.receive", "text": "{bad json"},
+            {"type": "websocket.receive", "bytes": b"\x00\x01"},
+            {"type": "websocket.receive", "text": json.dumps({"type": "ping"})},
+            {"type": "websocket.disconnect", "code": 1000},
+        ]
+    )
+    try:
+        await _client_loop(frame_ws, asyncio.Lock(), bob_token)
+    except Exception as exc:
+        assert type(exc).__name__ == "WebSocketDisconnect"
+    assert frame_ws.sent == [{"type": "pong"}]

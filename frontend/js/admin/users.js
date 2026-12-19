@@ -6,6 +6,8 @@ import { openModal } from '../modal.js';
 import { fmtCrystals } from '../format.js';
 import { RARITY_RU, CASE_KIND_RU } from '../items.js';
 
+let viewSeq = 0;
+
 export async function mount(root) {
   clear(root);
   root.append(
@@ -19,6 +21,7 @@ export async function mount(root) {
 // ---------- список ----------
 
 async function renderList(host) {
+  ++viewSeq;
   clear(host);
 
   const q = h('input', { type: 'text', placeholder: 'логин или email', autocomplete: 'off' });
@@ -99,15 +102,18 @@ function usersTable(items, openDetail) {
 // ---------- карточка ----------
 
 async function renderDetail(host, id) {
-  clear(host);
+  const seq = ++viewSeq;
   let u = null;
   try {
     u = await api('GET', '/admin/users/' + encodeURIComponent(id));
   } catch (e) {
+    if (seq !== viewSeq) return;
     toast(e.message, 'error');
     await renderList(host);
     return;
   }
+  if (seq !== viewSeq) return;
+  clear(host);
 
   const refresh = () => renderDetail(host, id);
 

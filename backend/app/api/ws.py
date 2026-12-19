@@ -102,23 +102,66 @@ def _state_payload(game: Game, user_id: int, players: dict[str, User], last_acti
     return state.model_dump(mode="json", by_alias=True)
 
 
-async def _client_loop(websocket: WebSocket, token: str) -> None:
+async def _safe_send_json(websocket: WebSocket, ws_lock: asyncio.Lock, payload: dict) -> bool:
+    async with ws_lock:
+        try:
+            await websocket.send_json(payload)
+            return True
+        except RuntimeError:
+            return False
+
+
+async def _safe_send_batch(
+    websocket: WebSocket, ws_lock: asyncio.Lock, payloads: list[dict]
+) -> bool:
+    async with ws_lock:
+        try:
+            for out in payloads:
+                await websocket.send_json(out)
+            return True
+        except RuntimeError:
+            return False
+
+
+async def _safe_close(websocket: WebSocket, ws_lock: asyncio.Lock, code: int) -> None:
+    async with ws_lock:
+        with contextlib.suppress(RuntimeError):
+            await websocket.close(code=code)
+
+
+async def _client_loop(websocket: WebSocket, ws_lock: asyncio.Lock, token: str) -> None:
     last_check = time.monotonic()
     while True:
-        data = await websocket.receive_json()
+        message = await websocket.receive()
+        if message.get("type") == "websocket.disconnect":
+            raise WebSocketDisconnect(code=message.get("code", 1000))
+        raw = message.get("text")
+        if raw is None:
+            # Бинарные фреймы игнорируются.
+            continue
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
         now_mono = time.monotonic()
         if now_mono - last_check >= _SESSION_RECHECK_S:
             last_check = now_mono
             if not await _is_session_active(token):
-                await websocket.close(code=4403)
+                await _safe_close(websocket, ws_lock, 4403)
                 return
         if isinstance(data, dict) and data.get("type") == "ping":
-            await websocket.send_json({"type": "pong"})
+            if not await _safe_send_json(websocket, ws_lock, {"type": "pong"}):
+                return
         # Прочие сообщения клиента игнорируются.
 
 
 async def _pubsub_loop(
-    websocket: WebSocket, pubsub_conn, game_id: uuid.UUID, user_id: int, token: str
+    websocket: WebSocket,
+    ws_lock: asyncio.Lock,
+    pubsub_conn,
+    game_id: uuid.UUID,
+    user_id: int,
+    token: str,
 ) -> None:
     last_check = time.monotonic()
     async for message in pubsub_conn.listen():
@@ -133,29 +176,31 @@ async def _pubsub_loop(
             sender_login = chat_data.get("login") if isinstance(chat_data, dict) else None
             now_mono = time.monotonic()
             need_recheck = now_mono - last_check >= _SESSION_RECHECK_S
+            # Если открываем транзакцию БД (для блока или по таймеру) — всегда перепроверяем сессию и бан.
             if need_recheck or isinstance(sender_login, str):
                 should_close = False
                 skip_chat = False
                 async with SessionLocal() as db:
                     async with db.begin():
-                        if need_recheck:
-                            last_check = now_mono
-                            resolved = await resolve_session(db, token)
-                            if resolved is None or resolved[1].is_banned:
-                                should_close = True
-                        if (
-                            not should_close
-                            and isinstance(sender_login, str)
+                        last_check = now_mono
+                        resolved = await resolve_session(db, token)
+                        if resolved is None or resolved[1].is_banned:
+                            should_close = True
+                        elif (
+                            isinstance(sender_login, str)
                             and await _is_blocked_pair_by_login(db, user_id, sender_login)
                         ):
                             skip_chat = True
                     await run_after_commit(db)
                 if should_close:
-                    await websocket.close(code=4403)
+                    await _safe_close(websocket, ws_lock, 4403)
                     return
                 if skip_chat:
                     continue
-            await websocket.send_json({"type": "chat", "data": event["chat"]})
+            if not await _safe_send_json(
+                websocket, ws_lock, {"type": "chat", "data": event["chat"]}
+            ):
+                return
             continue
         should_close = False
         game: Game | None = None
@@ -174,13 +219,13 @@ async def _pubsub_loop(
                         last_action = await last_game_action(db, game.id)
             await run_after_commit(db)
         if should_close:
-            await websocket.close(code=4403)
+            await _safe_close(websocket, ws_lock, 4403)
             return
         if game is None:
             continue
         payload = _state_payload(game, user_id, players, last_action)
-        for out in ws_messages(event, payload):
-            await websocket.send_json(out)
+        if not await _safe_send_batch(websocket, ws_lock, ws_messages(event, payload)):
+            return
 
 
 @router.websocket("/ws/games/{game_id}")
@@ -198,6 +243,7 @@ async def ws_game(websocket: WebSocket, game_id: uuid.UUID) -> None:
     pubsub_conn = None
     reader_task: asyncio.Task | None = None
     listener_task: asyncio.Task | None = None
+    ws_lock = asyncio.Lock()
     try:
         pubsub_conn = await pubsub.subscribe(channel)
         snapshot = await _load_ws_snapshot(game_id, user_id)
@@ -206,12 +252,15 @@ async def ws_game(websocket: WebSocket, game_id: uuid.UUID) -> None:
             return
         game, players, last_action = snapshot
         await websocket.accept()
-        await websocket.send_json(
-            {"type": "state", "data": _state_payload(game, user_id, players, last_action)}
-        )
-        reader_task = asyncio.create_task(_client_loop(websocket, token))
+        if not await _safe_send_json(
+            websocket,
+            ws_lock,
+            {"type": "state", "data": _state_payload(game, user_id, players, last_action)},
+        ):
+            return
+        reader_task = asyncio.create_task(_client_loop(websocket, ws_lock, token))
         listener_task = asyncio.create_task(
-            _pubsub_loop(websocket, pubsub_conn, game.id, user_id, token)
+            _pubsub_loop(websocket, ws_lock, pubsub_conn, game.id, user_id, token)
         )
         done, pending = await asyncio.wait(
             {reader_task, listener_task}, return_when=asyncio.FIRST_COMPLETED

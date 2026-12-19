@@ -78,12 +78,16 @@ const KIND_INFO = {
 
 function isSafeHref(url) {
   if (typeof url !== 'string') return false;
+  if (/[\x00-\x1f\x7f]/.test(url)) return false;
   if (url.startsWith('//') || url.includes('\\')) return false;
   return url.startsWith('/') || url.startsWith('#');
 }
 
+let initialLoadFailed = false;
+
 async function loadInitial() {
   loading = true;
+  initialLoadFailed = false;
   loadingState.removeAttribute('hidden');
   emptyState.setAttribute('hidden', 'hidden');
   loadMoreBtn.setAttribute('hidden', 'hidden');
@@ -105,6 +109,7 @@ async function loadInitial() {
       new CustomEvent('chessdep:notifications-updated', { detail: { count: unreadCount } }),
     );
   } catch (err) {
+    initialLoadFailed = true;
     toast((err && err.message) || 'Ошибка загрузки уведомлений', 'error');
     clear(listContainer);
     const errBox = h(
@@ -240,9 +245,12 @@ function renderNotificationItem(item) {
     targetHref = '/friends.html';
   }
 
-  // Show "Перейти" only if safe href exists and not already showing action buttons or open game link
+  // Show "Перейти" only if safe href exists and not already showing action buttons, open game link, or dead invite
+  const isDeadInvite = item.kind === 'match_invite'
+    && !gameId
+    && ['declined', 'expired', 'cancelled', 'unavailable'].includes(item.action_state);
   const hasDedicatedActionBtn = allowed.length > 0 || (item.action_state === 'accepted' && gameId);
-  if (isSafeHref(targetHref) && !hasDedicatedActionBtn) {
+  if (isSafeHref(targetHref) && !hasDedicatedActionBtn && !isDeadInvite) {
     actions.appendChild(
       h(
         'a',
@@ -336,14 +344,6 @@ function onFocusRefresh() {
   }
 }
 
-function onPageCleanup() {
-  window.removeEventListener('focus', onFocusRefresh);
-  document.removeEventListener('visibilitychange', onFocusRefresh);
-  window.removeEventListener('pagehide', onPageCleanup);
-  window.removeEventListener('chessdep:notifications-polled', onNotificationsPolled);
-  window.removeEventListener('chessdep:notifications-updated', onNotificationsUpdated);
-}
-
 function onNotificationsUpdated(event) {
   if (loading || markingAll) return;
   const detail = event?.detail || {};
@@ -367,7 +367,8 @@ function onNotificationsUpdated(event) {
 }
 
 function onNotificationsPolled(event) {
-  if (loading || markingAll || busyIds.size) return;
+  if (loading || markingAll || busyIds.size || initialLoadFailed) return;
+  if (listContainer && listContainer.querySelector('button:disabled')) return;
   const fresh = event.detail.items;
   const byId = new Map(items.map((item) => [item.id, item]));
   for (const item of fresh) byId.set(item.id, item);
@@ -376,11 +377,34 @@ function onNotificationsPolled(event) {
   renderList();
 }
 
-window.addEventListener('focus', onFocusRefresh);
-document.addEventListener('visibilitychange', onFocusRefresh);
-window.addEventListener('pagehide', onPageCleanup);
-window.addEventListener('chessdep:notifications-polled', onNotificationsPolled);
-window.addEventListener('chessdep:notifications-updated', onNotificationsUpdated);
+let syncBound = false;
+function bindPageSync() {
+  if (syncBound) return;
+  syncBound = true;
+  window.addEventListener('focus', onFocusRefresh);
+  document.addEventListener('visibilitychange', onFocusRefresh);
+  window.addEventListener('pagehide', onPageCleanup);
+  window.addEventListener('chessdep:notifications-polled', onNotificationsPolled);
+  window.addEventListener('chessdep:notifications-updated', onNotificationsUpdated);
+}
+
+function onPageCleanup() {
+  if (!syncBound) return;
+  syncBound = false;
+  window.removeEventListener('focus', onFocusRefresh);
+  document.removeEventListener('visibilitychange', onFocusRefresh);
+  window.removeEventListener('pagehide', onPageCleanup);
+  window.removeEventListener('chessdep:notifications-polled', onNotificationsPolled);
+  window.removeEventListener('chessdep:notifications-updated', onNotificationsUpdated);
+}
+
+window.addEventListener('pageshow', (e) => {
+  if (e && e.persisted) {
+    bindPageSync();
+    refreshUnreadStateQuietly();
+  }
+});
+bindPageSync();
 
 function formatDateTime(iso) {
   if (!iso) return '';

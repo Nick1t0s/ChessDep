@@ -174,10 +174,9 @@ async function main() {
     infoEl.textContent = 'Ход ' + moveNo(ev);
   }
 
-  // Номер полного хода: у хода ply уже увеличен (1,2 -> 1), у депа ещё до хода (0,1 -> 1).
+  // Номер полного хода: у хода и нового депа ply уже увеличен (1,2 -> 1); для старых депов ply=0 -> 1.
   function moveNo(ev) {
-    if (ev.kind === 'dep') return Math.floor(ev.ply / 2) + 1;
-    return Math.floor((ev.ply - 1) / 2) + 1;
+    return Math.max(1, Math.floor(((ev.ply ?? 1) - 1) / 2) + 1);
   }
 
   function clearInfo() {

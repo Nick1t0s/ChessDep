@@ -82,11 +82,24 @@ async def get_trade_history(
     sort_ts = func.coalesce(MarketListing.closed_at, MarketListing.created_at)
 
     if before_id is not None:
-        ref_ts = await db.scalar(select(sort_ts).where(MarketListing.id == before_id))
-        if ref_ts is not None:
-            query = query.where(tuple_(sort_ts, MarketListing.id) < (ref_ts, before_id))
+        ref_stmt = select(sort_ts).where(
+            MarketListing.id == before_id,
+            MarketListing.status == "sold",
+        )
+        if direction == "sell":
+            ref_stmt = ref_stmt.where(MarketListing.seller_id == user_id)
+        elif direction == "buy":
+            ref_stmt = ref_stmt.where(MarketListing.buyer_id == user_id)
         else:
-            query = query.where(MarketListing.id < before_id)
+            ref_stmt = ref_stmt.where(
+                or_(MarketListing.seller_id == user_id, MarketListing.buyer_id == user_id)
+            )
+        if item_def_id is not None:
+            ref_stmt = ref_stmt.where(MarketListing.item_def_id == item_def_id)
+        ref_ts = await db.scalar(ref_stmt)
+        if ref_ts is None:
+            return TradeHistoryPageOut(items=[], next_cursor=None, summary=summary)
+        query = query.where(tuple_(sort_ts, MarketListing.id) < (ref_ts, before_id))
 
     query = query.order_by(sort_ts.desc(), MarketListing.id.desc()).limit(limit + 1)
 

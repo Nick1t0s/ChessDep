@@ -15,6 +15,8 @@ export const END_REASON_RU = {
 export const PIECE_NAME_RU = { P: 'Пешка', N: 'Конь', B: 'Слон', R: 'Ладья', Q: 'Ферзь', K: 'Король' };
 
 export const DEP_REASON_RU = {
+  IN_CHECK: 'Нельзя депать под шахом',
+  WOULD_LEAVE_KING_IN_CHECK: 'Открывает шах своему королю',
   WOULD_CHECK_OPPONENT: 'Даст шах сопернику',
   NOT_YOUR_TURN: 'Сейчас не ваш ход',
   DEP_ALREADY_USED_THIS_TURN: 'Деп в этом ходу уже сделан',

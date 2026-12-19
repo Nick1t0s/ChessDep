@@ -682,11 +682,22 @@ function onSocialCleanup() {
   window.removeEventListener('pagehide', onSocialCleanup);
 }
 
-window.addEventListener('focus', onFocusRefresh);
-document.addEventListener('visibilitychange', onFocusRefresh);
-window.addEventListener('chessdep:notifications-updated', onFocusRefresh);
-window.addEventListener('pagehide', onSocialCleanup);
-socialPollTimer = setInterval(refreshSocialDataQuietly, 10000);
+function startSocialSync() {
+  if (socialPollTimer !== null) return;
+  window.addEventListener('focus', onFocusRefresh);
+  document.addEventListener('visibilitychange', onFocusRefresh);
+  window.addEventListener('chessdep:notifications-updated', onFocusRefresh);
+  window.addEventListener('pagehide', onSocialCleanup);
+  socialPollTimer = setInterval(refreshSocialDataQuietly, 10000);
+}
+
+window.addEventListener('pageshow', (e) => {
+  if (e && e.persisted) {
+    startSocialSync();
+    refreshSocialDataQuietly();
+  }
+});
+startSocialSync();
 
 // Initial load
 setTab(TAB_FRIENDS);

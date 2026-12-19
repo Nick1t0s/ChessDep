@@ -1,8 +1,8 @@
 import app.core.clock as clock
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import case as sql_case, func, nulls_last, select
+from fastapi import APIRouter, Depends, Path
+from sqlalchemy import case as sql_case, delete, func, nulls_last, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -100,6 +100,8 @@ async def list_sets(db: DbDep) -> list[PublicSetOut]:
 
 @router.get("/sets/{code}", response_model=SetDetailOut)
 async def get_set(code: str, db: DbDep) -> SetDetailOut:
+    if "\x00" in code:
+        raise _SET_NOT_FOUND
     set_ = await db.scalar(select(ItemSet).where(ItemSet.code == code))
     if set_ is None or set_.status == "draft":
         raise _SET_NOT_FOUND
@@ -161,6 +163,8 @@ async def get_set(code: str, db: DbDep) -> SetDetailOut:
 
 @router.get("/collections/{code}", response_model=CollectionDetailOut)
 async def get_collection(code: str, db: DbDep) -> CollectionDetailOut:
+    if "\x00" in code:
+        raise _COLLECTION_NOT_FOUND
     row = (
         await db.execute(
             select(Collection, ItemSet)
@@ -224,18 +228,26 @@ async def get_shop(db: DbDep) -> list[ShopCaseOut]:
 
 
 @router.get("/cases/{case_id}", response_model=CaseDetailOut)
-async def get_case(case_id: int, db: DbDep) -> CaseDetailOut:
+async def get_case(
+    case_id: Annotated[int, Path(ge=1, le=2_147_483_647)], db: DbDep
+) -> CaseDetailOut:
     return await cases_service.case_detail(db, case_id, clock.now())
 
 
 @router.post("/cases/{case_id}/buy", response_model=CaseBuyOut)
-async def buy_case(case_id: int, user: UserDep, db: DbDep) -> CaseBuyOut:
+async def buy_case(
+    case_id: Annotated[int, Path(ge=1, le=2_147_483_647)], user: UserDep, db: DbDep
+) -> CaseBuyOut:
     await hit(f"rl:items:{user.id}", 3, 1)
     return await cases_service.buy_case(db, user, case_id, clock.now())
 
 
 @router.post("/inventory/{item_id}/open", response_model=CaseOpenOut)
-async def open_case_item(item_id: int, user: UserDep, db: DbDep) -> CaseOpenOut:
+async def open_case_item(
+    item_id: Annotated[int, Path(ge=1, le=9_223_372_036_854_775_807)],
+    user: UserDep,
+    db: DbDep,
+) -> CaseOpenOut:
     await hit(f"rl:items:{user.id}", 3, 1)
     return await cases_service.open_case_item(db, user, item_id, clock.now())
 
@@ -316,11 +328,9 @@ async def put_loadout(
     slot: Slot, body: LoadoutPutIn, user: UserDep, db: DbDep
 ) -> LoadoutOut:
     if body.inventory_item_id is None:
-        row = await db.scalar(
-            select(Loadout).where(Loadout.user_id == user.id, Loadout.slot == slot)
+        await db.execute(
+            delete(Loadout).where(Loadout.user_id == user.id, Loadout.slot == slot)
         )
-        if row is not None:
-            await db.delete(row)
     else:
         items = await lock_items(db, user.id, [body.inventory_item_id])
         item = items[0]

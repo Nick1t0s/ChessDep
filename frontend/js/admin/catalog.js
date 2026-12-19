@@ -78,6 +78,8 @@ async function done(root, screen, id) {
   else await renderList(root);
 }
 
+let renderSeq = 0;
+
 export async function mount(root) {
   await renderList(root);
 }
@@ -85,16 +87,19 @@ export async function mount(root) {
 // ---------- список ----------
 
 async function renderList(root) {
-  clear(root);
-  root.appendChild(h('h2', { class: 'page-title' }, 'Наборы'));
+  const seq = ++renderSeq;
 
   let sets;
   try {
     sets = await api('GET', '/admin/sets');
   } catch (e) {
-    toast(e.message, 'error');
+    if (seq === renderSeq) toast(e.message, 'error');
     return;
   }
+  if (seq !== renderSeq) return;
+
+  clear(root);
+  root.appendChild(h('h2', { class: 'page-title' }, 'Наборы'));
 
   const tbody = h('tbody');
   for (const s of sets) {
@@ -162,16 +167,20 @@ function createSetForm(root) {
 // ---------- карточка набора ----------
 
 async function renderDetail(root, id) {
-  clear(root);
+  const seq = ++renderSeq;
 
   let d;
   try {
     d = await api('GET', '/admin/sets/' + encodeURIComponent(id));
   } catch (e) {
+    if (seq !== renderSeq) return;
     toast(e.message, 'error');
     await renderList(root);
     return;
   }
+  if (seq !== renderSeq) return;
+
+  clear(root);
 
   root.appendChild(h('div', { class: 'admin-row' },
     h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => renderList(root) }, '← К списку'),
@@ -189,7 +198,7 @@ async function renderDetail(root, id) {
 function actionsRow(root, d) {
   const row = h('div', { class: 'admin-row' });
   if (d.status === 'draft') {
-    row.appendChild(h('button', { type: 'button', class: 'btn btn-gold', onClick: () => releaseSet(root, d) }, 'Выпустить'));
+    row.appendChild(h('button', { type: 'button', class: 'btn btn-gold', onClick: (e) => releaseSet(root, d, e.currentTarget) }, 'Выпустить'));
     row.appendChild(h('button', { type: 'button', class: 'btn btn-danger', onClick: () => deleteSet(root, d) }, 'Удалить набор'));
   } else if (d.status === 'released' && !d.is_base) {
     row.appendChild(h('button', { type: 'button', class: 'btn btn-ghost', onClick: () => retireSet(root, d) }, 'Снять с выпуска'));
@@ -197,7 +206,9 @@ function actionsRow(root, d) {
   return row;
 }
 
-async function releaseSet(root, d) {
+async function releaseSet(root, d, btn) {
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
   try {
     await api('POST', '/admin/sets/' + encodeURIComponent(d.id) + '/release');
   } catch (e) {

@@ -173,8 +173,10 @@ async def test_gift_case(alice, bob) -> None:
     assert inv[0]["case"]["id"] == 1
 
     # В списке подарков лот-кейс.
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] >= 1
     resp = await bob.get("/api/v1/me/gifts?direction=in")
     assert resp.status_code == 200, resp.text
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] == 0
     items = resp.json()["items"]
     assert len(items) == 1
     gift = items[0]
