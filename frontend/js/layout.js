@@ -173,9 +173,9 @@ async function loadGiftBadge() {
 
 function onNotificationsUpdated(e) {
   const detail = e?.detail;
-  if (detail?.readAll === true || detail?.giftsCleared === true) {
+  if (detail?.readAll === true) {
     clearGiftBadge();
-  } else if (detail?.itemId !== undefined) {
+  } else if (detail?.giftsUpdated === true || detail?.itemId !== undefined) {
     loadGiftBadge();
   }
 }

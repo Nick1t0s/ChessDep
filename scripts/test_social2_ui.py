@@ -265,6 +265,11 @@ class Social2TestContext:
             if path == '/api/v1/me/gifts/unseen-count':
                 route.fulfill(json={'count': self.unseen_gifts})
                 return
+            if path == '/api/v1/me/gifts':
+                if query.get('direction', ['in'])[0] == 'in' and self.unseen_gifts > 0:
+                    self.unseen_gifts = max(0, self.unseen_gifts - 2)
+                route.fulfill(json={'items': [], 'next_cursor': None})
+                return
             if path.startswith('/api/v1/notifications/') and path.endswith('/read') and method == 'POST':
                 nid = int(path.split('/')[-2])
                 item = next(n for n in self.notifications if n['id'] == nid)
@@ -591,6 +596,12 @@ def run_tests(root_dir: str, artifacts_dir: str, executable_path: Optional[str] 
             badge.wait_for(state='visible')
             page.locator('.notif-card').filter(has_text='Новый подарок').get_by_role('button', name='Прочитать', exact=True).click()
             page.wait_for_function("() => document.querySelector('.gift-badge')?.hidden === true")
+
+            # (c) Открытие /gifts.html с оставшимися непросмотренными подарками пересинхронизирует .gift-badge, а не прячет его.
+            ctx.unseen_gifts = 5
+            page.goto(f'{base_url}/gifts.html')
+            page.wait_for_function("() => document.querySelector('.gift-badge')?.textContent === 'Подарки · 3'")
+            assert badge.is_visible()
 
         run_test('notification_actions', t_notification_actions)
         run_test('gift_badge_sync', t_gift_badge_sync)

@@ -66,7 +66,7 @@ async function loadPage(force = false) {
     emptyMsg.hidden = grid.childElementCount > 0;
     moreBtn.hidden = nextCursor === null;
     if (reqDir === 'in') {
-      window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', { detail: { giftsCleared: true } }));
+      window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', { detail: { giftsUpdated: true } }));
     }
   } catch (e) {
     if (seq === loadSeq) toast(e.message, 'error');

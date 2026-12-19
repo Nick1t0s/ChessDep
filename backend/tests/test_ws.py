@@ -169,7 +169,8 @@ async def test_ws_idle_and_bad_frames_close_revoked_session(alice, monkeypatch) 
     await asyncio.wait_for(_client_loop(idle_ws, asyncio.Lock(), alice_token), timeout=2.0)
     assert idle_ws.closed_codes == [4403]
 
-    # (b) Binary and invalid JSON frames trigger recheck and close with 4403.
+    # (b) Binary and invalid JSON frames arriving faster than _SESSION_RECHECK_S
+    # still trigger the post-receive recheck and close with 4403 (not TimeoutError).
     for bad_frame in (
         {"type": "websocket.receive", "bytes": b"\x00\x01"},
         {"type": "websocket.receive", "text": "{bad json"},
@@ -178,16 +179,14 @@ async def test_ws_idle_and_bad_frames_close_revoked_session(alice, monkeypatch) 
             def __init__(self, frame: dict) -> None:
                 super().__init__()
                 self._frame = frame
-                self._sent_once = False
+                self.received_count = 0
 
             async def receive(self) -> dict:
-                if not self._sent_once:
-                    self._sent_once = True
-                    await asyncio.sleep(0.06)
-                    return self._frame
-                await asyncio.sleep(1.0)
-                return {"type": "websocket.disconnect", "code": 1000}
+                await asyncio.sleep(0.02)
+                self.received_count += 1
+                return self._frame
 
         bad_ws = _BadFrameWS(bad_frame)
         await asyncio.wait_for(_client_loop(bad_ws, asyncio.Lock(), alice_token), timeout=2.0)
+        assert bad_ws.received_count >= 2
         assert bad_ws.closed_codes == [4403]
