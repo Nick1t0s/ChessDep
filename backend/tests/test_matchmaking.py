@@ -831,3 +831,56 @@ async def test_status_cleans_queue_when_time_control_removed(alice, admin) -> No
     assert status == {"status": "idle", "time_control": None, "game_id": None, "mode": None}
     alice_id = await _user_id("alice")
     assert await redis_client.get(_user_key(alice_id)) is None
+
+
+async def test_enqueue_evicts_removed_time_control_without_conflict(alice, admin) -> None:
+    resp = await alice.post("/api/v1/matchmaking/queue", json={"time_control": "3+2", "mode": "dep"})
+    assert resp.status_code == 202, resp.text
+    upd = await admin.put("/api/v1/admin/settings/time_controls", json={"value": ["5+0"]})
+    assert upd.status_code == 200, upd.text
+
+    # Без предварительного polling: немедленный вход в 5+0 выселяет мёртвый 3+2 вместо 409.
+    q2 = await alice.post("/api/v1/matchmaking/queue", json={"time_control": "5+0", "mode": "dep"})
+    assert q2.status_code == 202, q2.text
+    alice_id = await _user_id("alice")
+    assert await redis_client.get(_user_key(alice_id)) == "5+0"
+    assert str(alice_id) not in await redis_client.lrange(_queue_key("3+2"), 0, -1)
+    assert await redis_client.lrange(_queue_key("5+0"), 0, -1) == [str(alice_id)]
+
+
+async def test_tick_handles_invalid_time_control_and_matches_other_queue(
+    alice, bob, carol, admin, monkeypatch
+) -> None:
+    from tests.conftest import _registered_client
+
+    async with _registered_client("dave") as dave:
+        # Пара в 3+2 и пара в 5+0.
+        alice_id, bob_id = await _queue_both(alice, bob)
+        assert (await carol.post("/api/v1/matchmaking/queue", json={"time_control": "5+0"})).status_code == 202
+        assert (await dave.post("/api/v1/matchmaking/queue", json={"time_control": "5+0"})).status_code == 202
+
+        orig_get_setting = matchmaking.get_setting
+        first_call = True
+
+        async def stale_time_controls(db, key):
+            nonlocal first_call
+            if key == "time_controls" and first_call:
+                first_call = False
+                # tick() ещё видит 3+2 и 5+0, но create_game() уже увидит только 5+0.
+                await admin.put("/api/v1/admin/settings/time_controls", json={"value": ["5+0"]})
+                return ["3+2", "5+0"]
+            return await orig_get_setting(db, key)
+
+        monkeypatch.setattr(matchmaking, "get_setting", stale_time_controls)
+        await matchmaking.tick(clock_module.now())
+
+        # Мёртвая пара 3+2 очищена.
+        assert await redis_client.get(_user_key(alice_id)) is None
+        assert await redis_client.get(_user_key(bob_id)) is None
+        assert (await alice.get("/api/v1/me/active-game")).json()["game_id"] is None
+        assert (await bob.get("/api/v1/me/active-game")).json()["game_id"] is None
+
+        # Валидная пара 5+0 сматчилась в этом же tick().
+        carol_gid = (await carol.get("/api/v1/me/active-game")).json()["game_id"]
+        dave_gid = (await dave.get("/api/v1/me/active-game")).json()["game_id"]
+        assert carol_gid is not None and carol_gid == dave_gid

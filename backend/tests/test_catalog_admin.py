@@ -398,3 +398,39 @@ async def test_delete_collection_with_case_and_validation_edges(admin) -> None:
         )
     ).status_code == 422
     assert case_id > 0 and def_id > 0
+
+
+async def test_catalog_admin_rejects_nul_byte(admin) -> None:
+    resp = await admin.post(
+        "/api/v1/admin/sets",
+        json={"code": "nul-set", "name": "Bad\x00Name", "description": "ok"},
+    )
+    assert resp.status_code == 422, resp.text
+    resp = await admin.post(
+        "/api/v1/admin/sets",
+        json={"code": "nul-desc", "name": "Ok", "description": "Bad\x00Desc"},
+    )
+    assert resp.status_code == 422, resp.text
+
+    item_set = await create_set(admin, code="nul-base")
+    resp = await admin.post(
+        f"/api/v1/admin/sets/{item_set['id']}/collections",
+        json={"code": "nul-coll", "name": "Bad\x00Coll", "description": "ok"},
+    )
+    assert resp.status_code == 422, resp.text
+    resp = await admin.post(
+        f"/api/v1/admin/sets/{item_set['id']}/boards",
+        json={"code": "nul-board", "name": "Bad\x00Board", "rarity": "common", "exteriors": {"FN": "a" * 64, "MW": "a" * 64, "FT": "a" * 64, "WW": "a" * 64, "BS": "a" * 64}},
+    )
+    assert resp.status_code == 422, resp.text
+    resp = await admin.post(
+        "/api/v1/admin/cases",
+        json={"code": "nul-case", "name": "Bad\x00Case", "price": 50, "kind": "custom"},
+    )
+    assert resp.status_code == 422, resp.text
+    # Переносы строк в описании разрешены.
+    ok = await admin.post(
+        "/api/v1/admin/sets",
+        json={"code": "ml-set", "name": "Line OK", "description": "line1\nline2"},
+    )
+    assert ok.status_code == 201, ok.text

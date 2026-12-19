@@ -42,6 +42,7 @@ from app.schemas.items import (
 )
 from app.services import cases as cases_service
 from app.services import upgrade as upgrade_service
+from app.services.economy import lock_user, lock_user_lifecycle
 from app.services.items import item_def_out, items_out, lock_items, slot_matches
 
 router = APIRouter(prefix="/api/v1", tags=["items"])
@@ -327,13 +328,19 @@ async def get_loadout(user: UserDep, db: DbDep) -> LoadoutOut:
 async def put_loadout(
     slot: Slot, body: LoadoutPutIn, user: UserDep, db: DbDep
 ) -> LoadoutOut:
-    if body.inventory_item_id is None:
+    await lock_user_lifecycle(db, user.id)
+    item = None
+    if body.inventory_item_id is not None:
+        items = await lock_items(db, user.id, [body.inventory_item_id])
+        item = items[0]
+    locked = await lock_user(db, user.id)
+    if locked.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
+    if item is None:
         await db.execute(
             delete(Loadout).where(Loadout.user_id == user.id, Loadout.slot == slot)
         )
     else:
-        items = await lock_items(db, user.id, [body.inventory_item_id])
-        item = items[0]
         item_def = (
             await db.get(ItemDef, item.item_def_id) if item.item_def_id is not None else None
         )

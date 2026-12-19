@@ -508,3 +508,13 @@ async def test_notify_href_validation(db: AsyncSession, alice: AsyncClient) -> N
         # Валидный локальный путь
         n = await notify(db, user_id=1, kind="gift", title="T", body="B", href="/friends.html")
         assert n.href == "/friends.html"
+
+
+@pytest.mark.asyncio
+async def test_friend_request_rate_limit_counts_failing_requests(alice: AsyncClient) -> None:
+    statuses = [
+        (await alice.post("/api/v1/friends/requests", json={"login": "missing_user"})).status_code
+        for _ in range(31)
+    ]
+    assert statuses[:30] == [404] * 30
+    assert statuses[30] == 429

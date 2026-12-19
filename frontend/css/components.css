@@ -94,6 +94,9 @@
   --accent: var(--gold);
   position: relative;
   width: min(430px, 94vw);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: linear-gradient(180deg, #171c2e, #10141f);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, #242b3d);
   border-radius: 18px;

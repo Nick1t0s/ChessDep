@@ -34,13 +34,14 @@ def test_parse_time_control() -> None:
 def test_remaining_ms() -> None:
     now = datetime(2026, 10, 21, 12, 0, tzinfo=UTC)
 
-    not_running = _game()
-    assert remaining_ms(not_running, "white", now) == 180000
-    assert remaining_ms(not_running, "black", now) == 180000
+    finished = _game(status="finished", turn_started_at=now - timedelta(milliseconds=1500))
+    assert remaining_ms(finished, "white", now) == 180000
+    assert remaining_ms(finished, "black", now) == 180000
 
-    running = _game(clock_running=True, turn_started_at=now - timedelta(milliseconds=1500))
-    assert remaining_ms(running, "white", now) == 180000 - 1500
-    assert remaining_ms(running, "black", now) == 180000
+    # Active game ticks even if legacy clock_running flag is False.
+    running_legacy = _game(clock_running=False, turn_started_at=now - timedelta(milliseconds=1500))
+    assert remaining_ms(running_legacy, "white", now) == 180000 - 1500
+    assert remaining_ms(running_legacy, "black", now) == 180000
 
     exhausted = _game(clock_running=True, turn_started_at=now - timedelta(seconds=10**6))
     assert remaining_ms(exhausted, "white", now) == 0

@@ -73,11 +73,13 @@ async def send_invite(
 ) -> dict:
     if "\x00" in code:
         raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
+    await hit(f"rl:invite:send:{user.id}", 20, 60)
+    if user.id == body.friend_id:
+        raise AppError(400, "CANNOT_INVITE_SELF", "Нельзя пригласить себя")
     now = clock.now()
     # Сериализация с block_user / update_social_settings до Invite FOR UPDATE
-    if user.id != body.friend_id:
-        for uid in sorted((user.id, body.friend_id)):
-            await lock_social_user(db, uid)
+    for uid in sorted((user.id, body.friend_id)):
+        await lock_social_user(db, uid)
     # 1. Захватываем блокировку инвайта до любых проверок
     invite = await db.scalar(
         select(Invite)
@@ -99,9 +101,10 @@ async def send_invite(
     if active_creator is not None:
         raise AppError(409, "ALREADY_IN_GAME", "У вас уже есть активная партия")
 
-    # 3. Блокируем пару пользователей, затем проверяем дружбу, блокировки и политику
-    if user.id != body.friend_id:
-        await _lock_user_pair(db, user.id, body.friend_id)
+    # 3. Блокируем пару пользователей, затем проверяем бан отправителя, дружбу, блокировки и политику
+    sender_locked, _ = await _lock_user_pair(db, user.id, body.friend_id)
+    if sender_locked.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
     recipient = await require_friend(db, user.id, body.friend_id)
     await ensure_invitation_allowed(db, user.id, recipient.id, require_friendship=True)
 
@@ -118,9 +121,8 @@ async def send_invite(
     )
     res = await db.execute(stmt)
 
-    # 7. Умеренный rate limit и уведомление применяются только при реальной новой отправке
+    # 7. Уведомление применяется только при реальной новой отправке
     if res.rowcount and res.rowcount > 0:
-        await hit(f"rl:invite:send:{user.id}", 20, 60)
         mode_label = "Обычные шахматы" if invite.mode == "classic" else "С депом"
         await notify(
             db,

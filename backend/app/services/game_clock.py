@@ -26,7 +26,7 @@ def turn_color(game) -> str:
 
 def remaining_ms(game, color: str, now: datetime) -> int:
     ms = game.white_ms if color == "white" else game.black_ms
-    if game.clock_running and color == turn_color(game):
+    if game.status == "active" and color == turn_color(game):
         delta = now - game.turn_started_at
         elapsed = (delta.days * 86_400 + delta.seconds) * 1000 + delta.microseconds // 1000
         # turn_started_at может быть в будущем — пауза после депа.

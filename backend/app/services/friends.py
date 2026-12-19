@@ -229,6 +229,8 @@ async def send_friend_request(
     now: datetime | None = None,
 ) -> dict[str, str]:
     """Отправляет заявку в друзья по логину пользователя."""
+    await hit(f"friend_req:{current_user.id}", 30, 60)
+
     target_user = await db.scalar(select(User).where(User.login == target_login.strip()))
     if target_user is None:
         raise _USER_NOT_FOUND
@@ -238,9 +240,6 @@ async def send_friend_request(
         raise _USER_BANNED
 
     await ensure_not_blocked(db, current_user.id, target_user.id)
-
-    # Резерв рейт-лимита
-    await hit(f"friend_req:{current_user.id}", 30, 60)
 
     # Сериализация через блокировку пары пользователей в возрастающем порядке
     curr_locked, target_locked = await _lock_user_pair(db, current_user.id, target_user.id)

@@ -62,6 +62,7 @@ async function render(root) {
 
   clear(root);
   const sources = sets.filter(s => !s.is_base && s.status !== 'retired');
+  const retiredSetCodes = new Set(sets.filter(s => s.status === 'retired').map(s => s.code));
 
   root.appendChild(h('h2', { class: 'page-title' }, 'Кейсы'));
   root.appendChild(buildCreateForm(root, sources, collections));
@@ -71,7 +72,7 @@ async function render(root) {
   }
 
   for (const cs of cases) {
-    root.appendChild(buildCaseCard(root, cs, defs, sources, collections));
+    root.appendChild(buildCaseCard(root, cs, defs, sources, collections, retiredSetCodes));
   }
 
   root.appendChild(buildDailySection(root, cases, pool));
@@ -198,7 +199,7 @@ function sourceLine(cs) {
   return '—';
 }
 
-function buildCaseCard(root, cs, defs, sources, collections) {
+function buildCaseCard(root, cs, defs, sources, collections, retiredSetCodes) {
   const card = h('div', { class: 'card admin-section' });
 
   card.appendChild(h('h4', {}, cs.name, ' ', statusPill(cs.status),
@@ -216,7 +217,7 @@ function buildCaseCard(root, cs, defs, sources, collections) {
   card.appendChild(h('p', { class: 'admin-muted' }, limits.join(' · ')));
 
   card.appendChild(buildDropsTable(cs, defs));
-  card.appendChild(buildActions(root, cs, defs, sources, collections));
+  card.appendChild(buildActions(root, cs, defs, sources, collections, retiredSetCodes));
 
   return card;
 }
@@ -250,7 +251,7 @@ function buildDropsTable(cs, defs) {
   );
 }
 
-function buildActions(root, cs, defs, sources, collections) {
+function buildActions(root, cs, defs, sources, collections, retiredSetCodes) {
   const row = h('div', { class: 'admin-row' });
 
   row.appendChild(h('button', {
@@ -262,7 +263,7 @@ function buildActions(root, cs, defs, sources, collections) {
       type: 'button', class: 'btn btn-ghost btn-sm', onClick: (e) => autoWeights(root, cs, sources, collections, e.currentTarget),
     }, 'Автовеса'));
     row.appendChild(h('button', {
-      type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openManualDropsModal(root, cs, defs),
+      type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openManualDropsModal(root, cs, defs, retiredSetCodes),
     }, 'Дропы вручную'));
     row.appendChild(h('button', {
       type: 'button', class: 'btn btn-ghost btn-sm', onClick: (e) => postAction(root, cs, 'publish', e.currentTarget),
@@ -434,8 +435,8 @@ function openAutoWeightsModal(root, cs, sources, collections) {
   });
 }
 
-function dropDefsFor(cs, defs) {
-  const active = defs.filter(d => d.set?.status !== 'retired');
+function dropDefsFor(cs, defs, retiredSetCodes) {
+  const active = defs.filter(d => !retiredSetCodes.has(d.set?.code));
   if (cs.kind === 'set') {
     return active.filter(d => d.set.code === cs.set.code);
   }
@@ -445,8 +446,8 @@ function dropDefsFor(cs, defs) {
   return active;
 }
 
-function openManualDropsModal(root, cs, defs) {
-  const list = dropDefsFor(cs, defs);
+function openManualDropsModal(root, cs, defs, retiredSetCodes) {
+  const list = dropDefsFor(cs, defs, retiredSetCodes);
   const weightByDef = new Map();
   for (const d of cs.drops || []) weightByDef.set(d.item_def_id, Number(d.weight) || 0);
 

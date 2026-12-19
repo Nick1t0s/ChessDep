@@ -371,3 +371,40 @@ async def test_ensure_invitation_allowed(alice: AsyncClient, bob: AsyncClient) -
         with pytest.raises(Exception) as exc:
             await ensure_invitation_allowed(db_call, alice_id, bob_id)
         assert exc.value.code == "CONTACT_BLOCKED"
+
+
+@pytest.mark.asyncio
+async def test_presence_heartbeat_locks_social_user_and_defers_redis(alice: AsyncClient, monkeypatch) -> None:
+    from app.redis import redis_client
+    from app.services import social_settings as ss_mod
+
+    alice_id = (await alice.get("/api/v1/me")).json()["id"]
+    await redis_client.delete(f"presence:{alice_id}")
+
+    lock_calls: list[int] = []
+    orig_lock = ss_mod.lock_social_user
+
+    async def spy_lock(db_sess, uid: int) -> None:
+        lock_calls.append(uid)
+        await orig_lock(db_sess, uid)
+
+    monkeypatch.setattr(ss_mod, "lock_social_user", spy_lock)
+
+    # При откате транзакции Redis heartbeat не записывается.
+    with pytest.raises(RuntimeError, match="boom"):
+        async with SessionLocal() as db_sess:
+            async with db_sess.begin():
+                await record_presence_heartbeat(db_sess, alice_id, presence_mode="dnd")
+                raise RuntimeError("boom")
+
+    assert lock_calls == [alice_id]
+    assert await redis_client.get(f"presence:{alice_id}") is None
+    async with SessionLocal() as db_sess:
+        s = await get_or_create_social_settings(db_sess, alice_id)
+        assert s.presence_mode == "online"
+
+    # После успешного HTTP heartbeat DND сохранён и Redis обновлён.
+    resp = await alice.post("/api/v1/me/presence", json={"presence": "dnd"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["presence"] == "dnd"
+    assert await redis_client.get(f"presence:{alice_id}") == "1"

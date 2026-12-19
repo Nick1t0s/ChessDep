@@ -71,14 +71,30 @@ if cur_val then
     local in_list = redis.call('LPOS', cur_q, uid) ~= false
     local is_claimed = ticket_is_claimed(cur_ticket, cur_claim)
     if (in_list or is_claimed) and not ticket_is_consumed(cur_ticket, current_gen) then
-        if cur_val ~= target_val then
-            return 'conflict'
+        local cur_allowed = true
+        if #ARGV >= 6 then
+            local cur_tc = cur_val
+            if string.sub(cur_tc, 1, 8) == 'classic:' then
+                cur_tc = string.sub(cur_tc, 9)
+            end
+            cur_allowed = false
+            for i = 6, #ARGV do
+                if ARGV[i] == cur_tc then
+                    cur_allowed = true
+                    break
+                end
+            end
         end
-        redis.call('EXPIRE', KEYS[1], ttl)
-        if cur_ticket then
-            redis.call('EXPIRE', KEYS[2], ttl)
+        if cur_allowed then
+            if cur_val ~= target_val then
+                return 'conflict'
+            end
+            redis.call('EXPIRE', KEYS[1], ttl)
+            if cur_ticket then
+                redis.call('EXPIRE', KEYS[2], ttl)
+            end
+            return 'renewed'
         end
-        return 'renewed'
     end
     if cur_q ~= KEYS[4] then
         redis.call('LREM', cur_q, 0, uid)
@@ -327,6 +343,7 @@ async def enqueue(
         f"{current_gen}:{uuid.uuid4().hex}",
         str(_QUEUE_TTL_S),
         str(current_gen),
+        *time_controls,
     )
     if res == "conflict":
         raise AppError(409, "QUEUE_CONFLICT", "Вы уже находитесь в другой очереди")
@@ -488,11 +505,11 @@ async def _match_pair(
     *,
     a_ticket: object = _UNSET,
     b_ticket: object = _UNSET,
-) -> None:
+) -> bool:
     queue_val = _make_user_queue_val(tc, mode)
     if a == b:
         await _requeue_front(queue_key, a, queue_val, a_ticket)
-        return
+        return True
     try:
         async with SessionLocal() as db:
             async with db.begin():
@@ -517,10 +534,14 @@ async def _match_pair(
                         await _requeue_front(queue_key, b, queue_val, b_ticket)
                     if a_live:
                         await _requeue_front(queue_key, a, queue_val, a_ticket)
-                    return
+                    return True
                 await create_game(db, int(a), int(b), tc, now, mode=mode)
             await run_after_commit(db)
     except Exception as exc:
+        if isinstance(exc, AppError) and exc.code == "INVALID_TIME_CONTROL":
+            await _delete_ticket(int(a), a_ticket)
+            await _delete_ticket(int(b), b_ticket)
+            return False
         if isinstance(exc, AppError) and exc.code == "LOADOUT_INCOMPLETE":
             # Откат уже произошёл. Неполную экипировку — из очереди, второго — обратно.
             async with SessionLocal() as db2:
@@ -534,7 +555,7 @@ async def _match_pair(
                     await _delete_ticket(int(user_id), ticket)
                 else:
                     await _requeue_front(queue_key, user_id, queue_val, ticket)
-            return
+            return True
         if isinstance(exc, AppError) and exc.code == "USER_BANNED":
             banned = await _banned_ids([int(a), int(b)])
             for user_id, ticket in ((a, a_ticket), (b, b_ticket)):
@@ -542,7 +563,7 @@ async def _match_pair(
                     await _delete_ticket(int(user_id), ticket)
                 else:
                     await _requeue_front(queue_key, user_id, queue_val, ticket)
-            return
+            return True
         if not (isinstance(exc, AppError) and exc.code == "ALREADY_IN_GAME"):
             # Любой другой сбой: вернуть в очередь только ещё актуальные заявки в исходном порядке.
             await _requeue_front(queue_key, b, queue_val, b_ticket)
@@ -556,10 +577,11 @@ async def _match_pair(
                 await _delete_ticket(int(user_id), ticket)
             else:
                 await _requeue_front(queue_key, user_id, queue_val, ticket)
-        return
+        return True
     # Пара создана: удаляем только совпавшие ticket-ы (новый поиск после abort не трогаем).
     await _delete_ticket(int(a), a_ticket)
     await _delete_ticket(int(b), b_ticket)
+    return True
 
 
 async def tick(now: datetime) -> None:
@@ -585,7 +607,7 @@ async def tick(now: datetime) -> None:
                         break
                     continue
                 b, b_ticket = popped_b
-                await _match_pair(
+                matched_ok = await _match_pair(
                     a,
                     b,
                     tc,
@@ -595,3 +617,5 @@ async def tick(now: datetime) -> None:
                     a_ticket=a_ticket,
                     b_ticket=b_ticket,
                 )
+                if not matched_ok:
+                    break

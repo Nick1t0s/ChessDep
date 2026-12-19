@@ -272,12 +272,11 @@ async def do_move(
         result = apply_move(board, uci)
     except EngineError as exc:
         raise _ENGINE_MOVE_ERROR from exc
-    if game.clock_running:
-        left = remaining_ms(game, color, now) + game.inc_ms
-        if color == "white":
-            game.white_ms = left
-        else:
-            game.black_ms = left
+    left = remaining_ms(game, color, now) + game.inc_ms
+    if color == "white":
+        game.white_ms = left
+    else:
+        game.black_ms = left
     game.turn_started_at = now
     game.ply += 1
     game.fen = result.board.fen()
@@ -355,12 +354,11 @@ async def do_dep(
         },
         outcome={"success": resolution.success, "fen_after": resolution.board.fen()},
     )
-    if game.clock_running:
-        left = remaining_ms(game, color, now) + game.inc_ms
-        if color == "white":
-            game.white_ms = left
-        else:
-            game.black_ms = left
+    left = remaining_ms(game, color, now) + game.inc_ms
+    if color == "white":
+        game.white_ms = left
+    else:
+        game.black_ms = left
     game.turn_started_at = now
     game.ply += 1
     game.fen = resolution.board.fen()
@@ -546,7 +544,7 @@ async def finish_game(
     now: datetime,
     aborted: bool = False,
 ) -> GameOver:
-    if game.clock_running:
+    if game.status == "active":
         turn = turn_color(game)
         left = remaining_ms(game, turn, now)
         if turn == "white":

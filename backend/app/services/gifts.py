@@ -147,23 +147,30 @@ async def list_gifts(
                 created_at=transfer.created_at,
             )
         )
-    if direction == "in":
-        # seen в ответе — значение до пометки; помечаем все входящие целиком.
+    if direction == "in" and rows:
+        # seen в ответе — значение до пометки; помечаем только возвращённые на странице подарки.
+        returned_ids = [transfer.id for transfer in rows]
         await db.execute(
             update(ItemTransfer)
             .where(
+                ItemTransfer.id.in_(returned_ids),
                 ItemTransfer.to_user_id == user.id,
                 ItemTransfer.kind == "gift",
                 ItemTransfer.seen.is_(False),
             )
             .values(seen=True)
         )
+        transfer_id_strs = [str(i) for i in returned_ids]
+        notif_cond = Notification.data["transfer_id"].astext.in_(transfer_id_strs)
+        if before_id is None:
+            notif_cond = notif_cond | Notification.data["transfer_id"].astext.is_(None)
         await db.execute(
             update(Notification)
             .where(
                 Notification.user_id == user.id,
                 Notification.kind == "gift",
                 Notification.read.is_(False),
+                notif_cond,
             )
             .values(read=True)
         )

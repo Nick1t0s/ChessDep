@@ -712,3 +712,83 @@ async def test_zero_draw_reward_does_not_burn_daily_limit(alice, bob, rng) -> No
         win_rows = (await db.scalars(select(Ledger).where(Ledger.reason == "game_win"))).all()
     assert game2.white_reward == 100
     assert len(win_rows) == 1
+
+
+async def test_put_loadout_locked_against_ban_and_create_game(alice, bob, rng) -> None:
+    import pytest
+    import app.core.clock as clock
+    from app.api.items import put_loadout
+    from app.core.errors import AppError
+    from app.schemas.items import LoadoutPutIn
+    from app.services.economy import lock_user_lifecycle
+    from app.services.games import create_game
+
+    alice_id = (await alice.get("/api/v1/me")).json()["id"]
+    bob_id = (await bob.get("/api/v1/me")).json()["id"]
+
+    # 1. Параллельный create_game держит lock_user_lifecycle: PUT /loadout ждёт и не рвёт снапшот.
+    create_locked = asyncio.Event()
+    release_create = asyncio.Event()
+
+    async def hold_create():
+        async with SessionLocal() as db:
+            async with db.begin():
+                for uid in sorted((alice_id, bob_id)):
+                    await lock_user_lifecycle(db, uid)
+                create_locked.set()
+                await release_create.wait()
+                return await create_game(db, alice_id, bob_id, "3+2", clock.now())
+
+    task_create = asyncio.create_task(hold_create())
+    await asyncio.wait_for(create_locked.wait(), timeout=5)
+    task_put = asyncio.create_task(alice.put("/api/v1/loadout/wP", json={"inventory_item_id": None}))
+    await asyncio.sleep(0.1)
+    assert not task_put.done()
+    release_create.set()
+
+    game = await task_create
+    put_resp = await task_put
+    assert put_resp.status_code == 200, put_resp.text
+    assert "P" in game.white_loadout and game.white_loadout["P"] is not None
+
+    # 2. Забаненный в БД пользователь со stale User-объектом получает 403 USER_BANNED.
+    stale_alice = User(
+        id=alice_id,
+        login="alice",
+        email="alice@example.com",
+        password_hash="x",
+        is_banned=False,
+    )
+    async with SessionLocal() as db:
+        async with db.begin():
+            u = await db.get(User, alice_id)
+            assert u is not None
+            u.is_banned = True
+
+    async with SessionLocal() as db:
+        async with db.begin():
+            with pytest.raises(AppError) as exc:
+                await put_loadout("wP", LoadoutPutIn(inventory_item_id=None), stale_alice, db)
+            assert exc.value.status == 403
+            assert exc.value.code == "USER_BANNED"
+
+
+async def test_legacy_active_game_clock_running_false_still_ticks(alice, bob, rng, frozen) -> None:
+    game_id = await start_game(alice, bob, rng)
+    async with SessionLocal() as db:
+        async with db.begin():
+            g = await db.get(Game, uuid.UUID(game_id))
+            assert g is not None
+            g.clock_running = False
+
+    frozen.advance(2)
+    state = (await alice.get(f"/api/v1/games/{game_id}")).json()
+    assert state["clocks"]["running"] == "white"
+    assert state["clocks"]["white_ms"] == 178000
+
+    move = await alice.post(f"/api/v1/games/{game_id}/move", json={"uci": "e2e4"})
+    assert move.status_code == 200, move.text
+    async with SessionLocal() as db:
+        g = await db.get(Game, uuid.UUID(game_id))
+        assert g is not None
+        assert g.white_ms == 180000  # 178000 + 2000 inc

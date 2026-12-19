@@ -132,9 +132,22 @@ async def _safe_close(websocket: WebSocket, ws_lock: asyncio.Lock, code: int) ->
 async def _client_loop(websocket: WebSocket, ws_lock: asyncio.Lock, token: str) -> None:
     last_check = time.monotonic()
     while True:
-        message = await websocket.receive()
+        try:
+            message = await asyncio.wait_for(websocket.receive(), timeout=_SESSION_RECHECK_S)
+        except TimeoutError:
+            last_check = time.monotonic()
+            if not await _is_session_active(token):
+                await _safe_close(websocket, ws_lock, 4403)
+                return
+            continue
         if message.get("type") == "websocket.disconnect":
             raise WebSocketDisconnect(code=message.get("code", 1000))
+        now_mono = time.monotonic()
+        if now_mono - last_check >= _SESSION_RECHECK_S:
+            last_check = now_mono
+            if not await _is_session_active(token):
+                await _safe_close(websocket, ws_lock, 4403)
+                return
         raw = message.get("text")
         if raw is None:
             # Бинарные фреймы игнорируются.
@@ -143,12 +156,6 @@ async def _client_loop(websocket: WebSocket, ws_lock: asyncio.Lock, token: str) 
             data = json.loads(raw)
         except (TypeError, ValueError):
             continue
-        now_mono = time.monotonic()
-        if now_mono - last_check >= _SESSION_RECHECK_S:
-            last_check = now_mono
-            if not await _is_session_active(token):
-                await _safe_close(websocket, ws_lock, 4403)
-                return
         if isinstance(data, dict) and data.get("type") == "ping":
             if not await _safe_send_json(websocket, ws_lock, {"type": "pong"}):
                 return

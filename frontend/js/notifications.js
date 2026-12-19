@@ -278,7 +278,9 @@ function renderNotificationItem(item) {
         markBtn.remove();
         updateHeaderState();
         window.dispatchEvent(
-          new CustomEvent('chessdep:notifications-updated', { detail: { count: unreadCount } }),
+          new CustomEvent('chessdep:notifications-updated', {
+            detail: { count: unreadCount, itemId: item.id, read: true },
+          }),
         );
       } catch (err) {
         toast((err && err.message) || 'Ошибка обновления статуса', 'error');
@@ -312,7 +314,7 @@ async function onMarkAllRead() {
     renderList();
     toast('Все уведомления прочитаны', 'success');
     window.dispatchEvent(
-      new CustomEvent('chessdep:notifications-updated', { detail: { count: 0 } }),
+      new CustomEvent('chessdep:notifications-updated', { detail: { count: 0, readAll: true } }),
     );
   } catch (err) {
     toast((err && err.message) || 'Ошибка отметки всех прочитанными', 'error');

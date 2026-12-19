@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
+from app.db import after_commit
 from app.models.game import ActivePlayer, Game, Invite
 from app.models.social import Friendship, InviteDelivery, Notification, UserBlock, UserSocialSettings
 from app.models.user import User
@@ -108,11 +109,27 @@ async def record_presence_heartbeat(
     presence_mode: str | None = None,
 ) -> str:
     """Обновляет heartbeat в Redis на 70 секунд и возвращает эффективный presence_mode."""
-    await redis_client.set(f"presence:{user_id}", "1", ex=70)
-    settings = await get_or_create_social_settings(db, user_id)
-    if presence_mode is not None and presence_mode != settings.presence_mode:
-        settings.presence_mode = presence_mode
-        await db.flush()
+    if presence_mode is not None:
+        await lock_social_user(db, user_id)
+        await get_or_create_social_settings(db, user_id)
+        settings = await db.scalar(
+            select(UserSocialSettings)
+            .where(UserSocialSettings.user_id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if settings is None:
+            raise _USER_NOT_FOUND
+        if presence_mode != settings.presence_mode:
+            settings.presence_mode = presence_mode
+            await db.flush()
+    else:
+        settings = await get_or_create_social_settings(db, user_id)
+
+    async def _set_hb() -> None:
+        await redis_client.set(f"presence:{user_id}", "1", ex=70)
+
+    after_commit(db, _set_hb)
     return settings.presence_mode
 
 
@@ -283,7 +300,7 @@ async def block_user(db: AsyncSession, blocker_id: int, target_login: str) -> No
                     ),
                 )
                 .order_by(InviteDelivery.code, InviteDelivery.recipient_id)
-                .with_for_update()
+                .with_for_update(of=InviteDelivery)
                 .execution_options(populate_existing=True)
             )
         ).all()

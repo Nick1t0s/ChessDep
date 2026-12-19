@@ -747,3 +747,65 @@ async def test_admin_users_search_escapes_like(admin) -> None:
     assert resp.status_code == 200, resp.text
     logins = [u["login"] for u in resp.json()["items"]]
     assert logins == ["abc_1"]
+
+
+async def test_admin_rejects_nul_byte_in_text_fields(alice, admin) -> None:
+    alice_id = await _user_id("alice")
+    r_ban = await admin.post(
+        f"/api/v1/admin/users/{alice_id}/ban", json={"reason": "bad\x00reason"}
+    )
+    assert r_ban.status_code == 422, r_ban.text
+    r_bal = await admin.post(
+        f"/api/v1/admin/users/{alice_id}/balance",
+        json={"delta": 10, "comment": "bad\x00comment"},
+    )
+    assert r_bal.status_code == 422, r_bal.text
+    r_cancel = await admin.post(
+        "/api/v1/admin/market/listings/999999/cancel",
+        json={"reason": "bad\x00cancel"},
+    )
+    assert r_cancel.status_code == 422, r_cancel.text
+
+
+async def test_unban_audit_idempotent_and_returns_active_game_id(alice, bob, admin, rng) -> None:
+    alice_id = await _user_id("alice")
+    # Лишний unban для незабаненного пользователя не пишет запись в admin_audit.
+    r0 = await admin.post(f"/api/v1/admin/users/{alice_id}/unban")
+    assert r0.status_code == 200, r0.text
+    async with SessionLocal() as db:
+        audits = (
+            await db.scalars(
+                select(AdminAudit).where(
+                    AdminAudit.action == "user.unban",
+                    AdminAudit.target == f"user:{alice_id}",
+                )
+            )
+        ).all()
+    assert audits == []
+
+    # Бан -> партия уже активна -> unban возвращает active_game_id и пишет ровно 1 запись.
+    game_id = await start_game(alice, bob, rng)
+    async with SessionLocal() as db:
+        async with db.begin():
+            u = await db.get(User, alice_id)
+            assert u is not None
+            u.is_banned = True
+
+    r1 = await admin.post(f"/api/v1/admin/users/{alice_id}/unban")
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["active_game_id"] == game_id
+
+    r2 = await admin.post(f"/api/v1/admin/users/{alice_id}/unban")
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["active_game_id"] == game_id
+
+    async with SessionLocal() as db:
+        audits = (
+            await db.scalars(
+                select(AdminAudit).where(
+                    AdminAudit.action == "user.unban",
+                    AdminAudit.target == f"user:{alice_id}",
+                )
+            )
+        ).all()
+    assert len(audits) == 1

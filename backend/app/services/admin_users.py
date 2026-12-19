@@ -133,7 +133,7 @@ async def unban_user(db: AsyncSession, admin: User, user_id: int, now: datetime)
     if was_banned:
         # Гарантируем, что старая очередь удалена до снятия блокировки и до нового входа.
         await matchmaking.dequeue(banned)
-    audit(db, admin, "user.unban", f"user:{user_id}", {})
+        audit(db, admin, "user.unban", f"user:{user_id}", {})
     return banned
 
 

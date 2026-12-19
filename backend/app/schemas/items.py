@@ -22,8 +22,8 @@ CaseKind = Literal["set", "collection", "custom"]
 ImageId = constr(pattern=r"^[0-9a-f]{64}$")
 SlugCode = constr(pattern=r"^[a-z0-9-]{2,40}$")
 
-NameStr = constr(min_length=1, max_length=60)
-DescriptionStr = constr(max_length=500)
+NameStr = constr(min_length=1, max_length=60, pattern=r"^[^\x00]+$")
+DescriptionStr = constr(max_length=500, pattern=r"^[^\x00]*$")
 
 RARITY_ORDER: dict[str, int] = {
     "common": 1,

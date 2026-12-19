@@ -215,3 +215,29 @@ async def test_read_all_marks_gifts_seen_and_sales_seen(alice, bob) -> None:
     assert (await bob.post(f"/api/v1/market/listings/{listing.json()['id']}/buy")).status_code == 200
     assert (await alice.post("/api/v1/notifications/read-all")).status_code == 204
     assert (await alice.get("/api/v1/me/sales/unseen")).json()["sales"] == []
+
+
+async def test_gifts_pagination_does_not_mark_newer_unseen(alice, bob) -> None:
+    ids = await give_items("alice", ["genesis-wp", "genesis-bp"])
+    r1 = await alice.post("/api/v1/gifts", json={"item_id": ids[0], "to_login": "bob", "note": "old"})
+    assert r1.status_code == 201, r1.text
+    r2 = await alice.post("/api/v1/gifts", json={"item_id": ids[1], "to_login": "bob", "note": "new"})
+    assert r2.status_code == 201, r2.text
+    out_items = (await alice.get("/api/v1/me/gifts?direction=out")).json()["items"]
+    newer_id = next(g["id"] for g in out_items if g["note"] == "new")
+
+    # Запрашиваем старую страницу (before_id = newer_id): возвращается только первый подарок.
+    page_old = await bob.get(f"/api/v1/me/gifts?direction=in&before_id={newer_id}&limit=10")
+    assert page_old.status_code == 200, page_old.text
+    assert [g["note"] for g in page_old.json()["items"]] == ["old"]
+
+    # Новый подарок и его уведомление остаются непросмотренными/непрочитанными.
+    assert (await bob.get("/api/v1/me/gifts/unseen-count")).json()["count"] == 1
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] == 1
+
+    # Первая страница (before_id=None) помечает оставшийся новый подарок и уведомление.
+    page_new = await bob.get("/api/v1/me/gifts?direction=in&limit=1")
+    assert page_new.status_code == 200, page_new.text
+    assert [g["note"] for g in page_new.json()["items"]] == ["new"]
+    assert (await bob.get("/api/v1/me/gifts/unseen-count")).json()["count"] == 0
+    assert (await bob.get("/api/v1/notifications/unread-count")).json()["count"] == 0

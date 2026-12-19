@@ -148,3 +148,46 @@ async def test_ws_chat_rechecks_ban_immediately_and_ignores_bad_frames(alice, bo
     except Exception as exc:
         assert type(exc).__name__ == "WebSocketDisconnect"
     assert frame_ws.sent == [{"type": "pong"}]
+
+
+async def test_ws_idle_and_bad_frames_close_revoked_session(alice, monkeypatch) -> None:
+    import app.api.ws as ws_mod
+
+    alice_token = alice.cookies.get(settings.cookie_name)
+    assert alice_token is not None
+
+    # (a) Idle WS closes with 4403 after _SESSION_RECHECK_S timeout when session is revoked.
+    monkeypatch.setattr(ws_mod, "_SESSION_RECHECK_S", 0.05)
+    assert (await alice.post("/api/v1/auth/logout")).status_code == 204
+
+    class _IdleWS(_FakeWebSocket):
+        async def receive(self) -> dict:
+            await asyncio.sleep(1.0)
+            return {"type": "websocket.disconnect", "code": 1000}
+
+    idle_ws = _IdleWS()
+    await asyncio.wait_for(_client_loop(idle_ws, asyncio.Lock(), alice_token), timeout=2.0)
+    assert idle_ws.closed_codes == [4403]
+
+    # (b) Binary and invalid JSON frames trigger recheck and close with 4403.
+    for bad_frame in (
+        {"type": "websocket.receive", "bytes": b"\x00\x01"},
+        {"type": "websocket.receive", "text": "{bad json"},
+    ):
+        class _BadFrameWS(_FakeWebSocket):
+            def __init__(self, frame: dict) -> None:
+                super().__init__()
+                self._frame = frame
+                self._sent_once = False
+
+            async def receive(self) -> dict:
+                if not self._sent_once:
+                    self._sent_once = True
+                    await asyncio.sleep(0.06)
+                    return self._frame
+                await asyncio.sleep(1.0)
+                return {"type": "websocket.disconnect", "code": 1000}
+
+        bad_ws = _BadFrameWS(bad_frame)
+        await asyncio.wait_for(_client_loop(bad_ws, asyncio.Lock(), alice_token), timeout=2.0)
+        assert bad_ws.closed_codes == [4403]

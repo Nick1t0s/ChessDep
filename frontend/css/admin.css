@@ -21,3 +21,4 @@
 .set-changed { white-space: nowrap; }
 .audit-target { max-width: 220px; word-break: break-all; }
 .audit-data { display: block; min-width: 280px; }
+.modal:has(.admin-form), .modal:has(.admin-table) { width: min(620px, 94vw); text-align: left; }

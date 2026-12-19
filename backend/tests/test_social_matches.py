@@ -372,3 +372,137 @@ async def test_banned_blocked_profile_and_invite_rate_limit(
     statuses = [(await alice.post("/api/v1/invites", json={"time_control": "3+2"})).status_code for _ in range(21)]
     assert statuses[:20] == [200] * 20
     assert statuses[20] == 429
+
+
+@pytest.mark.asyncio
+async def test_concurrent_block_with_decline_and_cancel_public_invite(
+    alice: AsyncClient, bob: AsyncClient
+):
+    import asyncio
+    from app.api.invites import cancel_invite
+    from app.db import SessionLocal
+    from app.models import User
+    from app.services.social_matches import decline_invite_domain
+    from app.services.social_settings import block_user
+    from sqlalchemy import select
+
+    alice_id = (await alice.get("/api/v1/me")).json()["id"]
+    bob_id = (await bob.get("/api/v1/me")).json()["id"]
+    await alice.post("/api/v1/friends/requests", json={"login": "bob"})
+    await bob.post(f"/api/v1/friends/requests/{alice_id}/accept")
+
+    async with SessionLocal() as db:
+        alice_u = await db.get(User, alice_id)
+        bob_u = await db.get(User, bob_id)
+        assert alice_u is not None and bob_u is not None
+
+    # 1. block_user + decline_invite_domain на публичном инвайте с InviteDelivery
+    inv1 = await alice.post("/api/v1/invites", json={"time_control": "3+2"})
+    code1 = inv1.json()["code"]
+    assert (await alice.post(f"/api/v1/invites/{code1}/send", json={"friend_id": bob_id})).status_code == 200
+
+    async def do_block():
+        async with SessionLocal() as db:
+            async with db.begin():
+                await block_user(db, bob_id, "alice")
+
+    async def do_decline():
+        async with SessionLocal() as db:
+            async with db.begin():
+                try:
+                    await decline_invite_domain(db, code1, bob_u)
+                except Exception as exc:
+                    assert getattr(exc, "code", None) in ("INVITE_EXPIRED", "INVITE_ALREADY_HANDLED")
+
+    await asyncio.gather(do_block(), do_decline())
+
+    # 2. block_user + cancel_invite на публичном инвайте с InviteDelivery
+    assert (await bob.delete(f"/api/v1/me/blocks/{alice_id}")).status_code == 204
+    await alice.post("/api/v1/friends/requests", json={"login": "bob"})
+    await bob.post(f"/api/v1/friends/requests/{alice_id}/accept")
+    inv2 = await alice.post("/api/v1/invites", json={"time_control": "3+2"})
+    code2 = inv2.json()["code"]
+    assert (await alice.post(f"/api/v1/invites/{code2}/send", json={"friend_id": bob_id})).status_code == 200
+
+    async def do_cancel():
+        async with SessionLocal() as db:
+            async with db.begin():
+                await cancel_invite(code2, alice_u, db)
+
+    await asyncio.gather(do_block(), do_cancel())
+
+
+@pytest.mark.asyncio
+async def test_stale_user_banned_rejected_in_send_invite_and_rematch(
+    alice: AsyncClient, bob: AsyncClient, rng
+):
+    import uuid
+    from app.api.invites import SendInviteIn, send_invite
+    from app.core.errors import AppError
+    from app.db import SessionLocal
+    from app.models import User
+    from app.services.social_matches import create_rematch_domain
+
+    alice_id = (await alice.get("/api/v1/me")).json()["id"]
+    bob_id = (await bob.get("/api/v1/me")).json()["id"]
+    await alice.post("/api/v1/friends/requests", json={"login": "bob"})
+    await bob.post(f"/api/v1/friends/requests/{alice_id}/accept")
+
+    game_id = await start_game(alice, bob, rng)
+    await bob.post(f"/api/v1/games/{game_id}/resign")
+
+    inv = await alice.post("/api/v1/invites", json={"time_control": "3+2"})
+    code = inv.json()["code"]
+
+    # Снимаем объект alice (is_banned=False) и баним напрямую в БД.
+    stale_alice = User(
+        id=alice_id,
+        login="alice",
+        email="alice@example.com",
+        password_hash="x",
+        is_banned=False,
+    )
+    async with SessionLocal() as db:
+        async with db.begin():
+            u = await db.get(User, alice_id)
+            assert u is not None
+            u.is_banned = True
+
+    async with SessionLocal() as db:
+        async with db.begin():
+            with pytest.raises(AppError) as exc_inv:
+                await send_invite(code, SendInviteIn(friend_id=bob_id), stale_alice, db)
+            assert exc_inv.value.status == 403
+            assert exc_inv.value.code == "USER_BANNED"
+
+    async with SessionLocal() as db:
+        async with db.begin():
+            with pytest.raises(AppError) as exc_rem:
+                await create_rematch_domain(db, uuid.UUID(game_id), stale_alice)
+            assert exc_rem.value.status == 403
+            assert exc_rem.value.code == "USER_BANNED"
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_applies_to_failing_invite_and_rematch_requests(
+    alice: AsyncClient, bob: AsyncClient
+):
+    import uuid
+
+    bob_id = (await bob.get("/api/v1/me")).json()["id"]
+    # send_invite на несуществующий код -> первые 20 дают 404, 21-й даёт 429.
+    send_statuses = [
+        (await alice.post("/api/v1/invites/nosuchcode/send", json={"friend_id": bob_id})).status_code
+        for _ in range(21)
+    ]
+    assert send_statuses[:20] == [404] * 20
+    assert send_statuses[20] == 429
+
+    # create_rematch на несуществующую партию -> первые 10 дают 404, 11-й даёт 429.
+    missing_gid = str(uuid.uuid4())
+    rematch_statuses = [
+        (await alice.post(f"/api/v1/games/{missing_gid}/rematch")).status_code
+        for _ in range(11)
+    ]
+    assert rematch_statuses[:10] == [404] * 10
+    assert rematch_statuses[10] == 429

@@ -73,10 +73,10 @@ def build_state(
         king = board.king(turn_board_color)
         if king is not None:
             check_square = chess.square_name(king)
-    running = turn if game.clock_running and active else None
+    running = turn if active else None
     paused_until_ms = (
         to_ms(game.turn_started_at)
-        if game.clock_running and active and game.turn_started_at > now
+        if active and game.turn_started_at > now
         else None
     )
     return GameStateOut(

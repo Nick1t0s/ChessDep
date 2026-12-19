@@ -150,6 +150,14 @@ async def decline_invite_domain(
     if now is None:
         now = clock.now()
 
+    # Предварительно читаем creator_id, чтобы взять lock_social_user в общем порядке ДО Invite FOR UPDATE.
+    peek_creator_id = await db.scalar(select(Invite.creator_id).where(Invite.code == code))
+    if peek_creator_id is None:
+        raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
+    if peek_creator_id != user.id:
+        for uid in sorted((user.id, peek_creator_id)):
+            await lock_social_user(db, uid)
+
     # Lock invite FIRST (consistent order to prevent deadlocks)
     invite = await db.scalar(
         select(Invite)
@@ -197,6 +205,8 @@ async def create_rematch_domain(
     if now is None:
         now = clock.now()
 
+    await hit(f"rl:rematch:{user.id}", 10, 60)
+
     # Предварительно читаем участников партии, чтобы взять lock_social_user до lock_game (без дедлока с block_user).
     peek_players = (
         await db.execute(select(Game.white_id, Game.black_id).where(Game.id == game_id))
@@ -227,15 +237,13 @@ async def create_rematch_domain(
     await ensure_loadout_complete(db, user.id)
 
     # 3. Check opponent availability, policy, contact block, and DND BEFORE active status (avoid privacy oracle)
-    await _lock_user_pair(db, user.id, opponent_id)
-    opponent = await db.scalar(
-        select(User).where(User.id == opponent_id).execution_options(populate_existing=True)
-    )
-    if opponent is None or opponent.is_banned:
+    sender_locked, opponent = await _lock_user_pair(db, user.id, opponent_id)
+    if sender_locked.is_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
+    if opponent.is_banned:
         raise AppError(403, "USER_BANNED", "Соперник недоступен")
 
     await ensure_invitation_allowed(db, user.id, opponent_id, require_friendship=False)
-    await hit(f"rl:rematch:{user.id}", 10, 60)
 
     active_opp = await db.get(ActivePlayer, opponent_id)
     if active_opp is not None:

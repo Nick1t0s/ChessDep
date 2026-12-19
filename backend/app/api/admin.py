@@ -177,7 +177,8 @@ async def unban_user(
     db: DbDep,
 ) -> dict:
     user = await admin_service.unban_user(db, admin, user_id, clock.now())
-    return _user_out(user, None).model_dump()
+    games = await _active_game_ids(db, [user.id])
+    return _user_out(user, str(games[user.id]) if user.id in games else None).model_dump()
 
 
 @router.post("/users/{user_id}/balance")

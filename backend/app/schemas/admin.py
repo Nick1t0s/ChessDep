@@ -46,20 +46,20 @@ class AdminUsersOut(BaseModel):
 class BanIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    reason: constr(min_length=1, max_length=200)  # type: ignore[valid-type]
+    reason: constr(min_length=1, max_length=200, pattern=r"^[^\x00]+$")  # type: ignore[valid-type]
 
 
 class CancelIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    reason: constr(min_length=1, max_length=200)  # type: ignore[valid-type]
+    reason: constr(min_length=1, max_length=200, pattern=r"^[^\x00]+$")  # type: ignore[valid-type]
 
 
 class BalanceIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     delta: int = Field(ge=-1_000_000_000, le=1_000_000_000)
-    comment: constr(min_length=1, max_length=200)  # type: ignore[valid-type]
+    comment: constr(min_length=1, max_length=200, pattern=r"^[^\x00]+$")  # type: ignore[valid-type]
 
     @model_validator(mode="after")
     def delta_not_zero(self) -> "BalanceIn":

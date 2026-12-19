@@ -78,6 +78,7 @@ class Social2TestContext:
         self.trade_requests: List[Dict[str, Any]] = []
         self.relationship = 'none'
         self.blocks = []
+        self.unseen_gifts = 0
         self.settings = {'presence_mode': 'online', 'match_invites': 'all',
                          'notifications': {k: True for k in ('friend_request', 'friend_accepted', 'match_invite', 'market_sale', 'gift')}}
         self.notifications = [dict(id=101, kind='match_invite', title='Вызов на матч', body='bob приглашает сыграть',
@@ -260,6 +261,17 @@ class Social2TestContext:
                 return
             if path == '/api/v1/notifications/unread-count':
                 route.fulfill(json={'count': sum(not n['read'] for n in self.notifications)})
+                return
+            if path == '/api/v1/me/gifts/unseen-count':
+                route.fulfill(json={'count': self.unseen_gifts})
+                return
+            if path.startswith('/api/v1/notifications/') and path.endswith('/read') and method == 'POST':
+                nid = int(path.split('/')[-2])
+                item = next(n for n in self.notifications if n['id'] == nid)
+                item['read'] = True
+                if item['kind'] == 'gift' and self.unseen_gifts > 0:
+                    self.unseen_gifts -= 1
+                route.fulfill(status=204)
                 return
             if path == '/api/v1/item-defs':
                 route.fulfill(json=[{'id': 42, 'name': 'Пешка Золото'}, {'id': 10, 'name': 'Ладья Рубин'}])
@@ -552,7 +564,36 @@ def run_tests(root_dir: str, artifacts_dir: str, executable_path: Optional[str] 
 
         run_test('friend_profile', t_friend_profile)
         run_test('settings_blocks_watch', t_settings_blocks_watch)
+        def t_gift_badge_sync(ctx, page):
+            # (a) unread_count === 0 и unseen_gifts === 1 -> открытие /notifications.html не прячет .gift-badge.
+            ctx.notifications = [
+                dict(id=201, kind='gift', title='Старый подарок', body='уже прочитано',
+                     read=True, action_state=None, allowed_actions=[], created_at='2026-01-01T10:00:00Z')
+            ]
+            ctx.unseen_gifts = 1
+            page.goto(f'{base_url}/notifications.html')
+            badge = page.locator('.gift-badge')
+            badge.wait_for(state='visible')
+            assert badge.text_content() == 'Подарки · 1', badge.text_content()
+            # Дадим тику refreshUnreadStateQuietly / layout обработаться.
+            page.wait_for_timeout(150)
+            assert badge.is_visible(), '.gift-badge must stay visible when unread_count === 0 and unseen_gifts === 1'
+
+            # (b) Прочтение одного gift-уведомления при unread_count > 1 обновляет .gift-badge.
+            ctx.notifications = [
+                dict(id=202, kind='gift', title='Новый подарок', body='от bob',
+                     read=False, action_state=None, allowed_actions=[], created_at='2026-01-01T11:00:00Z'),
+                dict(id=203, kind='friend_request', title='Заявка', body='от carol',
+                     read=False, action_state=None, allowed_actions=[], created_at='2026-01-01T11:01:00Z'),
+            ]
+            ctx.unseen_gifts = 1
+            page.goto(f'{base_url}/notifications.html')
+            badge.wait_for(state='visible')
+            page.locator('.notif-card').filter(has_text='Новый подарок').get_by_role('button', name='Прочитать', exact=True).click()
+            page.wait_for_function("() => document.querySelector('.gift-badge')?.hidden === true")
+
         run_test('notification_actions', t_notification_actions)
+        run_test('gift_badge_sync', t_gift_badge_sync)
 
         browser.close()
 
