@@ -2,7 +2,15 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Annotated, Any
 
-from pydantic import Field, RootModel, StringConstraints, TypeAdapter, model_validator
+from pydantic import (
+    Field,
+    RootModel,
+    StrictFloat,
+    StrictInt,
+    StringConstraints,
+    TypeAdapter,
+    model_validator,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Setting
@@ -13,12 +21,12 @@ _cache: dict[str, tuple[Any, float]] = {}
 
 
 def _int_validator(ge: int, le: int) -> Callable[[Any], Any]:
-    return TypeAdapter(Annotated[int, Field(ge=ge, le=le)]).validate_python
+    return TypeAdapter(Annotated[StrictInt, Field(ge=ge, le=le)]).validate_python
 
 
 def _float_validator(gt: float | None, ge: float | None, le: float) -> Callable[[Any], Any]:
     return TypeAdapter(
-        Annotated[float, Field(gt=gt, ge=ge, le=le)]
+        Annotated[StrictInt | StrictFloat, Field(gt=gt, ge=ge, le=le)]
     ).validate_python
 
 
@@ -44,7 +52,7 @@ class _TimeControls(RootModel[_TIME_CONTROL_LIST]):
         return values
 
 
-class _RarityWeights(RootModel[dict[str, Annotated[int, Field(ge=0, le=10_000_000)]]]):
+class _RarityWeights(RootModel[dict[str, Annotated[StrictInt, Field(ge=0, le=10_000_000)]]]):
     @model_validator(mode="after")
     def check(self) -> "_RarityWeights":
         if set(self.root.keys()) != set(_RARITIES):
@@ -68,7 +76,6 @@ DEFAULTS: Mapping[str, Any] = {
     "upgrade_max_chance": 0.80,
     "upgrade_max_inputs": 10,
     "time_controls": ["3+2", "5+0", "10+0"],
-    "abort_first_move_s": 30,
     "rarity_weights": {
         "common": 7992,
         "uncommon": 1598,
@@ -104,7 +111,6 @@ SETTINGS_SCHEMA: dict[str, Callable[[Any], Any]] = {
     "upgrade_max_chance": _float_validator(gt=None, ge=0.0001, le=1.0),
     "upgrade_max_inputs": _int_validator(1, 50),
     "time_controls": _time_controls_validator(),
-    "abort_first_move_s": _int_validator(10, 600),
     "rarity_weights": _rarity_weights_validator(),
     "market_fee": _float_validator(gt=None, ge=0.0, le=0.5),
     "market_max_listings": _int_validator(1, 1000),

@@ -10,6 +10,7 @@ from app.db import SessionLocal
 from app.models import ActivePlayer, Game, User
 from app.redis import redis_client
 from app.services import matchmaking
+from app.services.game_clock import deadline
 from app.worker import tick_clocks
 from tests.conftest import anonymous, register
 
@@ -185,21 +186,21 @@ async def test_matched_game_has_deadline(alice, bob) -> None:
         game = await db.get(Game, uuid.UUID(game_id))
     assert game is not None
     score = await redis_client.zscore("clock:deadlines", game_id)
-    assert score == clock_module.to_ms(game.abort_deadline)
+    assert score == clock_module.to_ms(deadline(game))
 
 
-async def test_matched_game_aborts_without_moves(alice, bob, frozen) -> None:
+async def test_matched_game_times_out_without_moves(alice, bob, frozen) -> None:
     await _queue_both(alice, bob)
     await matchmaking.tick(clock_module.now())
     game_id = (await alice.get("/api/v1/matchmaking/status")).json()["game_id"]
 
-    frozen.advance(31)
+    frozen.advance(181)
     await tick_clocks(clock_module.now())
 
     async with SessionLocal() as db:
         game = await db.get(Game, uuid.UUID(game_id))
-    assert game.status == "aborted"
-    assert game.end_reason == "abort_no_first_move"
+    assert game.status == "finished"
+    assert game.end_reason == "timeout"
     for client in (alice, bob):
         assert (await client.get("/api/v1/me/active-game")).json() == {"game_id": None}
 
@@ -477,8 +478,8 @@ async def test_delayed_match_cleanup_does_not_cancel_new_search_after_abort(
     game_id = (await alice.get("/api/v1/me/active-game")).json()["game_id"]
     assert game_id is not None
 
-    abort_resp = await alice.post(f"/api/v1/games/{game_id}/abort")
-    assert abort_resp.status_code == 200, abort_resp.text
+    resign_resp = await alice.post(f"/api/v1/games/{game_id}/resign")
+    assert resign_resp.status_code == 200, resign_resp.text
     requeue_resp = await alice.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
     assert requeue_resp.status_code == 202, requeue_resp.text
 
@@ -553,7 +554,7 @@ async def test_poll_after_abort_does_not_lose_new_search(alice, bob, monkeypatch
         await orig_after_commit(db)
         gid = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
         assert gid is not None
-        assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
+        assert (await bob.post(f"/api/v1/games/{gid}/resign")).status_code == 200
         poll = (await bob.get("/api/v1/matchmaking/status")).json()
         assert poll["status"] == "idle"
         assert (
@@ -622,7 +623,7 @@ async def test_poll_before_game_and_abort_preserves_new_search(alice, bob, monke
         await orig_after_commit(db)
         gid = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
         assert gid is not None
-        assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
+        assert (await bob.post(f"/api/v1/games/{gid}/resign")).status_code == 200
         assert (
             await bob.post("/api/v1/matchmaking/queue", json={"time_control": "3+2"})
         ).status_code == 202
@@ -653,7 +654,7 @@ async def test_slow_cleanup_after_claim_expiry_preserves_new_search(
         await orig_after_commit(db)
         gid = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
         assert gid is not None
-        assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
+        assert (await bob.post(f"/api/v1/games/{gid}/resign")).status_code == 200
         await asyncio.sleep(5.2)
         assert not await redis_client.exists(matchmaking._claim_key(bob_id))
         poll = (await bob.get("/api/v1/matchmaking/status")).json()
@@ -694,7 +695,7 @@ async def test_worker_crash_after_commit_does_not_rematch_after_abort(
 
     gid = (await bob.get("/api/v1/me/active-game")).json()["game_id"]
     assert gid is not None
-    assert (await bob.post(f"/api/v1/games/{gid}/abort")).status_code == 200
+    assert (await bob.post(f"/api/v1/games/{gid}/resign")).status_code == 200
     await asyncio.sleep(5.2)
 
     poll = (await bob.get("/api/v1/matchmaking/status")).json()
@@ -819,3 +820,14 @@ async def test_enqueue_lua_respects_active_claim(alice) -> None:
     assert renew.status_code == 202
     assert await redis_client.get(f"mm:claim:{alice_id}") == ticket
     assert await redis_client.get(f"mm:ticket:{alice_id}") == ticket
+
+
+async def test_status_cleans_queue_when_time_control_removed(alice, admin) -> None:
+    resp = await alice.post("/api/v1/matchmaking/queue", json={"time_control": "3+2", "mode": "dep"})
+    assert resp.status_code == 202, resp.text
+    upd = await admin.put("/api/v1/admin/settings/time_controls", json={"value": ["5+0"]})
+    assert upd.status_code == 200, upd.text
+    status = (await alice.get("/api/v1/matchmaking/status")).json()
+    assert status == {"status": "idle", "time_control": None, "game_id": None, "mode": None}
+    alice_id = await _user_id("alice")
+    assert await redis_client.get(_user_key(alice_id)) is None

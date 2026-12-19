@@ -35,6 +35,7 @@ export async function mount(root) {
     const changedCell = h('td', { class: 'set-changed' }, fmtChanged(s.updated_at));
     const saveBtn = h('button', { type: 'button', class: 'btn btn-gold btn-sm' }, 'Сохранить');
     saveBtn.addEventListener('click', async () => {
+      if (saveBtn.disabled) return;
       let value;
       try {
         value = JSON.parse(input.value);
@@ -42,6 +43,7 @@ export async function mount(root) {
         toast('Некорректный JSON', 'error');
         return;
       }
+      saveBtn.disabled = true;
       try {
         const updated = await api('PUT', '/admin/settings/' + encodeURIComponent(s.key), { value });
         clear(changedCell);
@@ -49,6 +51,8 @@ export async function mount(root) {
         toast('Сохранено', 'success');
       } catch (e) {
         toast(e.message, 'error');
+      } finally {
+        if (saveBtn.isConnected) saveBtn.disabled = false;
       }
     });
 

@@ -49,7 +49,7 @@ async function render(root) {
   try {
     [cases, defs, sets, pool] = await Promise.all([
       api('GET', '/admin/cases'),
-      api('GET', '/admin/item-defs'),
+      api('GET', '/admin/item-defs?include_retired=true'),
       api('GET', '/admin/sets'),
       api('GET', '/admin/daily-reward-pool'),
     ]);
@@ -104,8 +104,8 @@ function dateValue(input) {
 }
 
 function buildCreateForm(root, sources, collections) {
-  const codeIn = h('input', { name: 'code', required: true, maxlength: 64 });
-  const nameIn = h('input', { name: 'name', required: true, maxlength: 128 });
+  const codeIn = h('input', { name: 'code', required: true, maxlength: 40 });
+  const nameIn = h('input', { name: 'name', required: true, maxlength: 60 });
   const priceIn = h('input', { name: 'price', type: 'number', min: 1, value: 100, required: true });
   const sortIn = h('input', { name: 'sort', type: 'number', value: 0, required: true });
   const stockIn = h('input', { name: 'stock_limit', type: 'number', min: 1 });
@@ -137,6 +137,7 @@ function buildCreateForm(root, sources, collections) {
   kindSel.addEventListener('change', syncSource);
   syncSource();
 
+  const submitBtn = h('button', { type: 'submit', class: 'btn btn-gold' }, 'Создать');
   const form = h('form', { class: 'admin-form card admin-section' },
     h('h4', {}, 'Новый кейс'),
     field('Код', codeIn),
@@ -149,13 +150,12 @@ function buildCreateForm(root, sources, collections) {
     field('Тираж', stockIn),
     field('Начало продаж', startsIn),
     field('Конец продаж', endsIn),
-    h('div', { class: 'admin-row' },
-      h('button', { type: 'submit', class: 'btn btn-gold' }, 'Создать'),
-    ),
+    h('div', { class: 'admin-row' }, submitBtn),
   );
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (submitBtn.disabled) return;
     const kind = kindSel.value;
     const setId = kind === 'set' ? Number(setSel.value) : null;
     const collId = kind === 'collection' ? Number(collSel.value) : null;
@@ -167,6 +167,7 @@ function buildCreateForm(root, sources, collections) {
       toast('Нет доступной коллекции для кейса', 'error');
       return;
     }
+    submitBtn.disabled = true;
     try {
       await api('POST', '/admin/cases', {
         code: codeIn.value.trim(),
@@ -183,6 +184,8 @@ function buildCreateForm(root, sources, collections) {
       await done(root);
     } catch (err) {
       toast(err.message, 'error');
+    } finally {
+      if (submitBtn.isConnected) submitBtn.disabled = false;
     }
   });
 
@@ -206,7 +209,7 @@ function buildCaseCard(root, cs, defs, sources, collections) {
     + ' · цена ' + fmtCrystals(cs.price) + ' · порядок ' + String(cs.sort),
   ));
 
-  const limits = ['Продаётся ' + cs.sold_count + (cs.stock_limit ? ' из ' + cs.stock_limit : '')];
+  const limits = ['Продано ' + cs.sold_count + (cs.stock_limit ? ' из ' + cs.stock_limit : '')];
   if (cs.sale_starts_at || cs.sale_ends_at) {
     limits.push('Окно продаж: ' + fmtDate(cs.sale_starts_at) + ' — ' + fmtDate(cs.sale_ends_at));
   }
@@ -256,7 +259,7 @@ function buildActions(root, cs, defs, sources, collections) {
 
   if (cs.status === 'draft') {
     row.appendChild(h('button', {
-      type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => autoWeights(root, cs, sources, collections),
+      type: 'button', class: 'btn btn-ghost btn-sm', onClick: (e) => autoWeights(root, cs, sources, collections, e.currentTarget),
     }, 'Автовеса'));
     row.appendChild(h('button', {
       type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openManualDropsModal(root, cs, defs),
@@ -305,7 +308,7 @@ async function postAction(root, cs, action, btn) {
 }
 
 function openEditModal(root, cs) {
-  const nameIn = h('input', { name: 'name', required: true, maxlength: 128, value: cs.name });
+  const nameIn = h('input', { name: 'name', required: true, maxlength: 60, value: cs.name });
   const priceIn = h('input', { name: 'price', type: 'number', min: 1, value: cs.price, required: true });
   const sortIn = h('input', { name: 'sort', type: 'number', value: cs.sort, required: true });
   const stockIn = h('input', { name: 'stock_limit', type: 'number', min: 1, value: cs.stock_limit ?? '' });
@@ -351,7 +354,7 @@ function openEditModal(root, cs) {
   });
 }
 
-async function autoWeights(root, cs, sources, collections) {
+async function autoWeights(root, cs, sources, collections, btn) {
   if (cs.kind === 'custom') {
     openAutoWeightsModal(root, cs, sources, collections);
     return;
@@ -361,12 +364,13 @@ async function autoWeights(root, cs, sources, collections) {
     'Заполнить дропы кейса «' + cs.name + '» по весам по умолчанию?',
     'Заполнить', 'gold');
   if (!ok) return;
+  if (btn) btn.disabled = true;
   try {
     await api('POST', '/admin/cases/' + cs.id + '/drops/auto', {});
     await done(root);
   } catch (err) {
     toast(err.message, 'error');
-    if (btn) btn.disabled = false;
+    if (btn && btn.isConnected) btn.disabled = false;
   }
 }
 
@@ -431,13 +435,14 @@ function openAutoWeightsModal(root, cs, sources, collections) {
 }
 
 function dropDefsFor(cs, defs) {
+  const active = defs.filter(d => d.set?.status !== 'retired');
   if (cs.kind === 'set') {
-    return defs.filter(d => d.set.code === cs.set.code);
+    return active.filter(d => d.set.code === cs.set.code);
   }
   if (cs.kind === 'collection') {
-    return defs.filter(d => d.collection?.code === cs.collection.code);
+    return active.filter(d => d.collection?.code === cs.collection.code);
   }
-  return defs;
+  return active;
 }
 
 function openManualDropsModal(root, cs, defs) {

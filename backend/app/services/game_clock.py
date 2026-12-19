@@ -37,10 +37,8 @@ def remaining_ms(game, color: str, now: datetime) -> int:
 def deadline(game) -> datetime | None:
     if game.status != "active":
         return None
-    if game.clock_running:
-        ms = game.white_ms if turn_color(game) == "white" else game.black_ms
-        return game.turn_started_at + timedelta(milliseconds=ms)
-    return game.abort_deadline
+    ms = game.white_ms if turn_color(game) == "white" else game.black_ms
+    return game.turn_started_at + timedelta(milliseconds=ms)
 
 
 def is_expired(game, now: datetime) -> bool:

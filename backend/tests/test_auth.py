@@ -319,3 +319,36 @@ async def test_password_change_and_login_race_checks_hash(client, monkeypatch) -
         json={"old_password": "new-password-8", "new_password": "attacker-password-1"},
     )
     assert stale_pw.status_code in (400, 401)
+
+
+async def test_register_zero_starting_balance_no_ledger_row(client, db) -> None:
+    from tests.conftest import set_setting
+
+    await set_setting("starting_balance", 0)
+    resp = await register(client, login="zerouser", email="zero@example.com")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["balance"] == 0
+
+    async with db.begin():
+        rows = (
+            await db.scalars(select(Ledger).where(Ledger.reason == "signup_bonus"))
+        ).all()
+    assert rows == []
+
+
+async def test_change_password_revoked_session_returns_unauthenticated(client, monkeypatch) -> None:
+    from app.api import me as me_api
+
+    resp = await register(client, login="pwuser", email="pwuser@example.com")
+    assert resp.status_code == 201, resp.text
+
+    async def always_revoked(db, user_id, session_id):
+        return False
+
+    monkeypatch.setattr(me_api, "verify_session_active", always_revoked)
+    change = await client.post(
+        "/api/v1/me/password",
+        json={"old_password": "password123", "new_password": "new-password-8"},
+    )
+    assert change.status_code == 401
+    assert change.json()["error"]["code"] == "UNAUTHENTICATED"

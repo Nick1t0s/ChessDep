@@ -74,6 +74,11 @@ def build_state(
         if king is not None:
             check_square = chess.square_name(king)
     running = turn if game.clock_running and active else None
+    paused_until_ms = (
+        to_ms(game.turn_started_at)
+        if game.clock_running and active and game.turn_started_at > now
+        else None
+    )
     return GameStateOut(
         id=str(game.id),
         version=game.version,
@@ -92,6 +97,7 @@ def build_state(
             black_ms=remaining_ms(game, "black", now),
             running=running,
             server_time_ms=to_ms(now),
+            paused_until_ms=paused_until_ms,
         ),
         deps=DepsOut(
             limit=0 if game.mode == "classic" else DEP_LIMIT_PER_GAME,

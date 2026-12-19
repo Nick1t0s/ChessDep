@@ -722,3 +722,28 @@ async def test_stale_ban_dequeue_does_not_cancel_post_unban_search(
         "game_id": None,
         "mode": "classic",
     }
+
+
+async def test_settings_reject_json_booleans(admin) -> None:
+    resp = await admin.put("/api/v1/admin/settings/starting_balance", json={"value": True})
+    assert resp.status_code == 422, resp.text
+    resp = await admin.put("/api/v1/admin/settings/game_win_reward", json={"value": False})
+    assert resp.status_code == 422, resp.text
+    resp = await admin.put("/api/v1/admin/settings/dep_multiplier", json={"value": True})
+    assert resp.status_code == 422, resp.text
+    resp = await admin.put("/api/v1/admin/settings/dep_multiplier", json={"value": 1})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["value"] == 1
+
+
+async def test_admin_users_search_escapes_like(admin) -> None:
+    async with SessionLocal() as db:
+        async with db.begin():
+            db.add_all([
+                User(login="abc_1", email="abc1@example.com", password_hash=hash_password("password123")),
+                User(login="abcX1", email="abcx1@example.com", password_hash=hash_password("password123")),
+            ])
+    resp = await admin.get("/api/v1/admin/users?q=abc_1")
+    assert resp.status_code == 200, resp.text
+    logins = [u["login"] for u in resp.json()["items"]]
+    assert logins == ["abc_1"]

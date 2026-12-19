@@ -37,6 +37,7 @@ from app.schemas.admin import (
     SettingPutIn,
 )
 from app.services import admin_users as admin_service
+from app.services.friends import escape_like
 from app.services.settings import DEFAULTS
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-users"])
@@ -87,8 +88,10 @@ async def list_users(
 ) -> AdminUsersOut:
     filters = []
     if q:
-        pattern = f"%{q}%"
-        filters.append(or_(User.login.ilike(pattern), User.email.ilike(pattern)))
+        pattern = f"%{escape_like(q)}%"
+        filters.append(
+            or_(User.login.ilike(pattern, escape="\\"), User.email.ilike(pattern, escape="\\"))
+        )
     count_query = select(func.count()).select_from(User)
     for f in filters:
         count_query = count_query.where(f)

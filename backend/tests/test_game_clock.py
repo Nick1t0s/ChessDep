@@ -53,8 +53,8 @@ def test_deadline() -> None:
     finished = _game(status="finished", clock_running=True, abort_deadline=abort_deadline)
     assert deadline(finished) is None
 
-    waiting = _game(abort_deadline=abort_deadline)
-    assert deadline(waiting) == abort_deadline
+    waiting = _game(abort_deadline=abort_deadline, turn_started_at=started_at, white_ms=180000)
+    assert deadline(waiting) == started_at + timedelta(milliseconds=180000)
 
     running = _game(clock_running=True, turn_started_at=started_at, white_ms=120000)
     assert deadline(running) == started_at + timedelta(milliseconds=120000)

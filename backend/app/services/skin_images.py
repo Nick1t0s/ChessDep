@@ -1,4 +1,5 @@
 """Проверка, хранение и выдача PNG-картинок скинов (docs/contracts-skins.md)."""
+import asyncio
 import hashlib
 import io
 import re
@@ -62,7 +63,7 @@ def normalize_png(kind: str, data: bytes) -> bytes:
 
 async def store_image(db: AsyncSession, admin: User, kind: str, data: bytes) -> SkinImage:
     """normalize_png → sha256 → вставить, если нет; аудит skin_image.upload."""
-    png = normalize_png(kind, data)
+    png = await asyncio.to_thread(normalize_png, kind, data)
     image_id = hashlib.sha256(png).hexdigest()
     await db.execute(
         pg_insert(SkinImage)

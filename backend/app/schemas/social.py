@@ -37,6 +37,8 @@ class UserSearchListOut(BaseModel):
 
 
 class FriendRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     login: str = Field(min_length=1, max_length=64)
 
     @field_validator("login")
@@ -114,6 +116,8 @@ class SocialSettingsUpdateIn(BaseModel):
 
 
 class PresenceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     presence: Literal["online", "dnd"] | None = None
 
 
@@ -122,6 +126,8 @@ class PresenceOut(BaseModel):
 
 
 class BlockUserIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     login: str = Field(min_length=1, max_length=64)
 
     @field_validator("login")

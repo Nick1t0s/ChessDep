@@ -322,14 +322,18 @@ async def create_board(
 
 
 @router.get("/item-defs", response_model=list[ItemDefOut])
-async def list_item_defs(admin: AdminDep, db: DbDep) -> list[ItemDefOut]:
-    rows = await db.execute(
+async def list_item_defs(
+    admin: AdminDep, db: DbDep, include_retired: bool = False
+) -> list[ItemDefOut]:
+    query = (
         select(ItemDef, ItemSet, Collection)
         .join(ItemSet, ItemSet.id == ItemDef.set_id)
         .outerjoin(Collection, Collection.id == ItemDef.collection_id)
-        .where(ItemSet.is_base == False, ItemSet.status != "retired")  # noqa: E712
-        .order_by(ItemDef.set_id, ItemDef.id)
+        .where(ItemSet.is_base == False)  # noqa: E712
     )
+    if not include_retired:
+        query = query.where(ItemSet.status != "retired")
+    rows = await db.execute(query.order_by(ItemDef.set_id, ItemDef.id))
     return [item_def_out(d, s, c) for d, s, c in rows.all()]
 
 

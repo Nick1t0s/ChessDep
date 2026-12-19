@@ -28,29 +28,65 @@ async function renderList(host) {
   const searchBtn = h('button', { type: 'button', class: 'btn btn-gold' }, 'Найти');
   const found = h('p', { class: 'admin-muted' }, 'Найдено: …');
   const tableView = h('div', { class: 'admin-section' });
+  const pager = h('div', { class: 'admin-row' });
 
   const openDetail = (id) => renderDetail(host, id);
 
+  const limit = 50;
+  let page = 1;
+  let total = 0;
+  let loading = false;
   let searchSeq = 0;
 
-  const search = async () => {
+  const renderPager = () => {
+    clear(pager);
+    const pages = Math.max(1, Math.ceil(total / limit));
+    if (pages <= 1) return;
+    const prev = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: loading || page <= 1 }, 'Назад');
+    const next = h('button', { type: 'button', class: 'btn btn-ghost btn-sm', disabled: loading || page >= pages }, 'Вперёд');
+    prev.addEventListener('click', () => {
+      if (loading || page <= 1) return;
+      page -= 1;
+      load();
+    });
+    next.addEventListener('click', () => {
+      if (loading || page >= pages) return;
+      page += 1;
+      load();
+    });
+    pager.append(prev, h('span', {}, String(page) + ' / ' + String(pages)), next);
+  };
+
+  const load = async () => {
     const seq = ++searchSeq;
     const term = q.value.trim();
-    let path = '/admin/users?page=1&limit=50';
+    let path = '/admin/users?page=' + String(page) + '&limit=' + String(limit);
     if (term) path += '&q=' + encodeURIComponent(term);
+    loading = true;
     searchBtn.disabled = true;
+    renderPager();
     try {
       const out = await api('GET', path);
       if (seq !== searchSeq) return;
+      total = Number(out.total ?? 0);
       clear(found);
-      found.append('Найдено: ' + out.total);
+      found.append('Найдено: ' + total);
       clear(tableView);
       tableView.appendChild(usersTable(out.items ?? [], openDetail));
     } catch (e) {
       if (seq === searchSeq) toast(e.message, 'error');
     } finally {
-      if (seq === searchSeq) searchBtn.disabled = false;
+      if (seq === searchSeq) {
+        loading = false;
+        searchBtn.disabled = false;
+        renderPager();
+      }
     }
+  };
+
+  const search = () => {
+    page = 1;
+    return load();
   };
 
   searchBtn.addEventListener('click', search);
@@ -62,6 +98,7 @@ async function renderList(host) {
     h('div', { class: 'admin-row' }, q, searchBtn),
     found,
     tableView,
+    pager,
   );
   await search();
 }

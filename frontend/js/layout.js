@@ -2,8 +2,6 @@ import { setupNotificationCenter } from './notification-center.js';
 import { startPresenceHeartbeat } from './presence.js';
 import { api } from './api.js';
 import { h } from './dom.js';
-import { toast } from './toast.js';
-import { playSound } from './sound.js';
 
 const SECTIONS = [
   ['Играть', '/index.html', 'play'],
@@ -34,6 +32,7 @@ const MORE = [
 ];
 
 let balanceEl = null;
+let giftBadgeSeq = 0;
 
 function ensureSocialStyles() {
   if (!document.querySelector('link[href*="social.css"]')) {
@@ -88,6 +87,7 @@ export async function initLayout({ auth = 'required', active = '' } = {}) {
       startPresenceHeartbeat();
       // Legacy sale-toast poll stopped: central notification-center handles market_sale toasts & sound
       window.addEventListener('chessdep:market-sale', refreshBalanceOnSale);
+      window.addEventListener('chessdep:notifications-updated', onNotificationsUpdated);
     } else {
       right.appendChild(h('a', { class: 'pill', href: '/login.html' }, 'Войти'));
     }
@@ -144,32 +144,39 @@ function fmtBalance(n) {
   return Number(n).toLocaleString('ru-RU') + ' ◈';
 }
 
+function clearGiftBadge() {
+  giftBadgeSeq += 1;
+  const badge = document.querySelector('.gift-badge');
+  if (badge) {
+    badge.hidden = true;
+    badge.textContent = 'Подарки';
+  }
+}
+
 async function loadGiftBadge() {
+  const seq = ++giftBadgeSeq;
   try {
     const out = await api('GET', '/me/gifts/unseen-count', undefined, { redirectOn401: false });
+    if (seq !== giftBadgeSeq) return;
     const badge = document.querySelector('.gift-badge');
     if (out && out.count > 0 && badge) {
       badge.hidden = false;
       badge.textContent = 'Подарки · ' + out.count;
+    } else if (badge) {
+      badge.hidden = true;
+      badge.textContent = 'Подарки';
     }
   } catch {
     /* бейдж не критичен */
   }
 }
 
-// Уведомления о продажах на маркете: тост справа сверху, звук, свежий баланс.
-async function pollSales() {
-  if (document.hidden) return;
-  try {
-    const out = await api('GET', '/me/sales/unseen', undefined, { redirectOn401: false });
-    if (!out || !Array.isArray(out.sales) || out.sales.length === 0) return;
-    for (const sale of out.sales) {
-      toast('Продано: ' + sale.name + ' за ' + fmtBalance(sale.price) + ' · вам +' + fmtBalance(sale.payout), 'success');
-    }
-    playSound('sale');
-    setBalance(out.balance);
-  } catch {
-    /* уведомления не критичны */
+function onNotificationsUpdated(e) {
+  const detail = e?.detail;
+  if (detail?.readAll === true || detail?.count === 0 || detail?.giftsCleared === true) {
+    clearGiftBadge();
+  } else if (detail?.itemId !== undefined) {
+    loadGiftBadge();
   }
 }
 

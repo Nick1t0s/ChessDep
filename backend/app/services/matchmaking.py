@@ -121,6 +121,24 @@ if ticket_is_consumed(cur_ticket, current_gen) then
     redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
     return nil
 end
+if #ARGV >= 4 then
+    local tc = cur_val
+    if string.sub(tc, 1, 8) == 'classic:' then
+        tc = string.sub(tc, 9)
+    end
+    local allowed = false
+    for i = 4, #ARGV do
+        if ARGV[i] == tc then
+            allowed = true
+            break
+        end
+    end
+    if not allowed then
+        redis.call('LREM', queue_key_from_val(cur_val), 0, uid)
+        redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+        return nil
+    end
+end
 local cur_claim = redis.call('GET', KEYS[3])
 redis.call('EXPIRE', KEYS[1], ttl)
 if cur_ticket then
@@ -344,6 +362,7 @@ async def status(db: AsyncSession, user) -> dict:
         return matched
     if await redis_client.exists(_user_key(user.id)):
         current_gen = await _user_games_count(db, user.id)
+        time_controls = list(await get_setting(db, "time_controls"))
         val = await redis_client.eval(
             _STATUS_POLL_LUA,
             3,
@@ -353,6 +372,7 @@ async def status(db: AsyncSession, user) -> dict:
             str(user.id),
             str(_QUEUE_TTL_S),
             str(current_gen),
+            *time_controls,
         )
         if val is not None:
             tc, mode = _parse_user_queue_val(val)

@@ -15,6 +15,7 @@ async def make_admin(login: str) -> bool:
             async with db.begin():
                 user = await db.scalar(select(User).where(User.login == login))
                 if user is None:
+                    print("Пользователь не найден", file=sys.stderr)
                     return False
                 await lock_user_lifecycle(db, user.id)
                 locked = await lock_user(db, user.id)
@@ -40,6 +41,7 @@ async def revoke_admin(login: str) -> bool:
             async with db.begin():
                 user = await db.scalar(select(User).where(User.login == login))
                 if user is None:
+                    print("Пользователь не найден", file=sys.stderr)
                     return False
                 await lock_user_lifecycle(db, user.id)
                 locked = await lock_user(db, user.id)
@@ -70,10 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     else:  # pragma: no cover
         return 2
 
-    if not ok:
-        print("Пользователь не найден", file=sys.stderr)
-        return 1
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

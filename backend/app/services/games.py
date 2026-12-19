@@ -215,7 +215,6 @@ async def create_game(
     if users[white_id].is_banned or users[black_id].is_banned:
         raise AppError(403, "USER_BANNED", "Пользователь заблокирован")
     base_ms, inc_ms = parse_time_control(time_control)
-    abort_first_move_s = int(await get_setting(db, "abort_first_move_s"))
     await ensure_loadout_complete(db, white_id)
     await ensure_loadout_complete(db, black_id)
     white_loadout = await loadout_snapshot(db, white_id, "w")
@@ -236,8 +235,8 @@ async def create_game(
         white_ms=base_ms,
         black_ms=base_ms,
         turn_started_at=now,
-        clock_running=False,
-        abort_deadline=now + timedelta(seconds=abort_first_move_s),
+        clock_running=True,
+        abort_deadline=None,
         white_elo_before=users[white_id].elo,
         black_elo_before=users[black_id].elo,
         white_loadout=white_loadout,
@@ -280,14 +279,7 @@ async def do_move(
         else:
             game.black_ms = left
     game.turn_started_at = now
-    new_ply = game.ply + 1
-    if new_ply == 1:
-        abort_first_move_s = int(await get_setting(db, "abort_first_move_s"))
-        game.abort_deadline = now + timedelta(seconds=abort_first_move_s)
-    elif new_ply == 2:
-        game.clock_running = True
-        game.abort_deadline = None
-    game.ply = new_ply
+    game.ply += 1
     game.fen = result.board.fen()
     game.dep_used_this_turn = False
     if game.draw_offer_by is not None and game.draw_offer_by != color:
@@ -370,14 +362,7 @@ async def do_dep(
         else:
             game.black_ms = left
     game.turn_started_at = now
-    new_ply = game.ply + 1
-    if new_ply == 1:
-        abort_first_move_s = int(await get_setting(db, "abort_first_move_s"))
-        game.abort_deadline = now + timedelta(seconds=abort_first_move_s)
-    elif new_ply == 2:
-        game.clock_running = True
-        game.abort_deadline = None
-    game.ply = new_ply
+    game.ply += 1
     game.fen = resolution.board.fen()
     game.dep_used_this_turn = False
     if game.draw_offer_by is not None and game.draw_offer_by != color:
@@ -416,10 +401,7 @@ async def do_dep(
         )
     if game.status == "active":
         pause = timedelta(milliseconds=DEP_CLOCK_PAUSE_MS)
-        if game.clock_running:
-            game.turn_started_at = now + pause
-        elif game.abort_deadline is not None:
-            game.abort_deadline = game.abort_deadline + pause
+        game.turn_started_at = now + pause
     schedule_deadline(db, game)
     dep_event = DepEvent(
         by=color,
@@ -523,54 +505,34 @@ async def do_draw_decline(
 async def do_abort(
     db: AsyncSession, user: User, game_id: uuid.UUID, expected_version: int | None, now: datetime
 ) -> Game:
-    game, color = await _guard_action(db, user.id, game_id, expected_version, now)
-    if game.ply >= 2 or game.white_deps > 0 or game.black_deps > 0:
-        raise AppError(400, "ABORT_NOT_ALLOWED", "Абортировать можно до первых ходов")
-    bump(game)
-    add_event(db, game, actor=color, kind="abort", payload={})
-    game_over = await finish_game(db, game, None, "abort", now, aborted=True)
-    schedule_deadline(db, game)
-    publish(db, game, game_over=game_over)
-    return game
+    game = await lock_game(db, game_id)
+    color_of(game, user.id)
+    raise AppError(400, "ABORT_NOT_ALLOWED", "Отмена партии отключена")
 
 
 async def check_timeout(db: AsyncSession, game: Game, now: datetime) -> bool:
     if game.status != "active" or not is_expired(game, now):
         return False
     turn = turn_color(game)
-    turn_deps = game.white_deps if turn == "white" else game.black_deps
-    if not game.clock_running and turn_deps == 0:
-        # Истёк abort_deadline: аннулирование.
-        game_over = await finish_game(db, game, None, "abort_no_first_move", now, aborted=True)
-        bump(game)
-        add_event(
-            db,
-            game,
-            actor="system",
-            kind="abort",
-            payload={"end_reason": "abort_no_first_move"},
-        )
+    if turn == "white":
+        game.white_ms = 0
     else:
-        turn = turn_color(game)
-        if turn == "white":
-            game.white_ms = 0
-        else:
-            game.black_ms = 0
-        opponent = "black" if turn == "white" else "white"
-        board = chess.Board(game.fen)
-        if can_win_on_time(board, opponent):
-            result, reason = opponent, "timeout"
-        else:
-            result, reason = "draw", "timeout_vs_insufficient"
-        game_over = await finish_game(db, game, result, reason, now)
-        bump(game)
-        add_event(
-            db,
-            game,
-            actor="system",
-            kind="flag",
-            payload={"result": result, "end_reason": reason},
-        )
+        game.black_ms = 0
+    opponent = "black" if turn == "white" else "white"
+    board = chess.Board(game.fen)
+    if can_win_on_time(board, opponent):
+        result, reason = opponent, "timeout"
+    else:
+        result, reason = "draw", "timeout_vs_insufficient"
+    game_over = await finish_game(db, game, result, reason, now)
+    bump(game)
+    add_event(
+        db,
+        game,
+        actor="system",
+        kind="flag",
+        payload={"result": result, "end_reason": reason},
+    )
     schedule_deadline(db, game)
     publish(db, game, game_over=game_over)
     return True
@@ -626,6 +588,8 @@ async def finish_game(
             elif user_id == (game.white_id if result == "white" else game.black_id):
                 delta, reason = win_reward, "game_win"
             else:
+                continue
+            if delta <= 0:
                 continue
             granted = await db.scalar(
                 select(func.count())

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.core.clock as clock
 from app.core.errors import AppError
+from app.models.market import ItemTransfer, MarketListing
 from app.models.social import Notification, UserSocialSettings
 
 _NOTIFICATION_NOT_FOUND = AppError(404, "NOTIFICATION_NOT_FOUND", "Уведомление не найдено")
@@ -95,6 +96,32 @@ async def mark_read(db: AsyncSession, user_id: int, notification_id: int) -> Non
         raise _NOTIFICATION_NOT_FOUND
     if not notification.read:
         notification.read = True
+    data = notification.data if isinstance(notification.data, dict) else {}
+    if notification.kind == "gift":
+        transfer_id = data.get("transfer_id")
+        if isinstance(transfer_id, int) and not isinstance(transfer_id, bool):
+            await db.execute(
+                update(ItemTransfer)
+                .where(
+                    ItemTransfer.id == transfer_id,
+                    ItemTransfer.to_user_id == user_id,
+                    ItemTransfer.kind == "gift",
+                    ItemTransfer.seen.is_(False),
+                )
+                .values(seen=True)
+            )
+    elif notification.kind == "market_sale":
+        listing_id = data.get("listing_id")
+        if isinstance(listing_id, int) and not isinstance(listing_id, bool):
+            await db.execute(
+                update(MarketListing)
+                .where(
+                    MarketListing.id == listing_id,
+                    MarketListing.seller_id == user_id,
+                    MarketListing.seller_seen.is_(False),
+                )
+                .values(seller_seen=True)
+            )
 
 
 async def mark_all_read(db: AsyncSession, user_id: int) -> None:
@@ -102,4 +129,21 @@ async def mark_all_read(db: AsyncSession, user_id: int) -> None:
         update(Notification)
         .where(Notification.user_id == user_id, Notification.read.is_(False))
         .values(read=True)
+    )
+    await db.execute(
+        update(ItemTransfer)
+        .where(
+            ItemTransfer.to_user_id == user_id,
+            ItemTransfer.kind == "gift",
+            ItemTransfer.seen.is_(False),
+        )
+        .values(seen=True)
+    )
+    await db.execute(
+        update(MarketListing)
+        .where(
+            MarketListing.seller_id == user_id,
+            MarketListing.seller_seen.is_(False),
+        )
+        .values(seller_seen=True)
     )

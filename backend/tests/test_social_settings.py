@@ -84,6 +84,19 @@ async def test_social_settings_validation(alice: AsyncClient) -> None:
     )
     assert resp.status_code == 422
 
+    # Reject extra fields on FriendRequestIn, PresenceIn, BlockUserIn
+    resp = await alice.post("/api/v1/friends/requests", json={"login": "bob", "extra": 1})
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    resp = await alice.post("/api/v1/me/presence", json={"presence": "dnd", "extra": 1})
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    resp = await alice.post("/api/v1/me/blocks", json={"login": "bob", "extra": 1})
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
 
 @pytest.mark.asyncio
 async def test_concurrent_patches_survive() -> None:

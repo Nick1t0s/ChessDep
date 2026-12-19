@@ -65,6 +65,9 @@ async function loadPage(force = false) {
     for (const g of out.items) grid.appendChild(giftCard(g));
     emptyMsg.hidden = grid.childElementCount > 0;
     moreBtn.hidden = nextCursor === null;
+    if (reqDir === 'in') {
+      window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', { detail: { giftsCleared: true } }));
+    }
   } catch (e) {
     if (seq === loadSeq) toast(e.message, 'error');
   } finally {

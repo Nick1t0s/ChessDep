@@ -194,3 +194,24 @@ async def test_gift_base_item(alice, bob) -> None:
     )
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "ITEM_BOUND"
+
+
+async def test_read_all_marks_gifts_seen_and_sales_seen(alice, bob) -> None:
+    from tests.conftest import set_balance
+
+    gift_ids = await give_items("alice", ["genesis-wp"])
+    sale_ids = await give_items("alice", ["genesis-bp"])
+    assert (
+        await alice.post("/api/v1/gifts", json={"item_id": gift_ids[0], "to_login": "bob"})
+    ).status_code == 201
+    assert (await bob.get("/api/v1/me/gifts/unseen-count")).json()["count"] == 1
+
+    assert (await bob.post("/api/v1/notifications/read-all")).status_code == 204
+    assert (await bob.get("/api/v1/me/gifts/unseen-count")).json()["count"] == 0
+
+    listing = await alice.post("/api/v1/market/listings", json={"item_id": sale_ids[0], "price": 100})
+    assert listing.status_code == 201
+    await set_balance("bob", 1000)
+    assert (await bob.post(f"/api/v1/market/listings/{listing.json()['id']}/buy")).status_code == 200
+    assert (await alice.post("/api/v1/notifications/read-all")).status_code == 204
+    assert (await alice.get("/api/v1/me/sales/unseen")).json()["sales"] == []

@@ -50,6 +50,7 @@ class ClocksOut(BaseModel):
     black_ms: int
     running: str | None
     server_time_ms: int
+    paused_until_ms: int | None = None
 
 
 class DepsOut(BaseModel):

@@ -1,8 +1,5 @@
-import uuid
-from datetime import timedelta
-
-from app.db import SessionLocal
-from app.models import Game
+import app.core.clock as clock_module
+from app.services.game_clock import DEP_CLOCK_PAUSE_MS
 from tests.conftest import start_game
 
 
@@ -25,21 +22,31 @@ async def test_dep_pauses_running_clock(alice, bob, rng, frozen) -> None:
     resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})
     assert resp.status_code == 200, resp.text
     # Белые получили инкремент (3+2 -> +2000ms), ход перешёл к чёрным, часы чёрных на паузе 3с.
-    assert resp.json()["state"]["clocks"]["white_ms"] == before_white + 2000
+    clocks = resp.json()["state"]["clocks"]
+    assert clocks["white_ms"] == before_white + 2000
+    assert clocks["paused_until_ms"] == clock_module.to_ms(clock_module.now()) + DEP_CLOCK_PAUSE_MS
     assert resp.json()["state"]["turn"] == "black"
     frozen.advance(2)
     assert (await _state(alice, game_id))["clocks"]["black_ms"] == before_black
     frozen.advance(2)
-    assert (await _state(alice, game_id))["clocks"]["black_ms"] == before_black - 1000
+    after_state = await _state(alice, game_id)
+    assert after_state["clocks"]["black_ms"] == before_black - 1000
+    assert after_state["clocks"]["paused_until_ms"] is None
 
 
-async def test_dep_extends_abort_deadline(alice, bob, rng, frozen) -> None:
+async def test_dep_on_first_move_pauses_black_clock(alice, bob, rng, frozen) -> None:
     game_id = await start_game(alice, bob, rng)
-    async with SessionLocal() as db:
-        before = (await db.get(Game, uuid.UUID(game_id))).abort_deadline
+    frozen.advance(5)
+    before_black = (await _state(alice, game_id))["clocks"]["black_ms"]
     rng.values = [0.0]
     resp = await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})
     assert resp.status_code == 200, resp.text
-    async with SessionLocal() as db:
-        after = (await db.get(Game, uuid.UUID(game_id))).abort_deadline
-    assert after == before + timedelta(milliseconds=3000)
+    clocks = resp.json()["state"]["clocks"]
+    assert clocks["white_ms"] == 180000 - 5000 + 2000
+    assert clocks["paused_until_ms"] == clock_module.to_ms(clock_module.now()) + DEP_CLOCK_PAUSE_MS
+    frozen.advance(2)
+    assert (await _state(alice, game_id))["clocks"]["black_ms"] == before_black
+    frozen.advance(2)
+    after_state = await _state(alice, game_id)
+    assert after_state["clocks"]["black_ms"] == before_black - 1000
+    assert after_state["clocks"]["paused_until_ms"] is None

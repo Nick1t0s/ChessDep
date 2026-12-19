@@ -48,6 +48,7 @@ async function main() {
   let endBody = null;        // тело открытой модалки итога
   let endInfoFilled = false; // Elo и награда уже дописаны
   let receivedAt = 0;
+  let pauseRemainMs = 0;
   let forbidden = false;
   let firstStateSeen = false;
   let viewing = null;        // просматриваемое событие (история ходов) или null
@@ -133,9 +134,6 @@ async function main() {
   });
   const btnResign = h('button', { type: 'button', class: 'btn btn-danger btn-block' }, 'Сдаться');
   btnResign.addEventListener('click', onResign);
-  const btnAbort = h('button', { type: 'button', class: 'btn btn-ghost btn-block' }, 'Отменить партию');
-  btnAbort.addEventListener('click', () => gameAction('/abort'));
-  btnAbort.hidden = true;
 
   const movesBox = h('div', { class: 'moves' });
   const movesCard = h('div', { class: 'card moves-card' }, h('h4', { class: 'card-title' }, 'Ходы'), movesBox);
@@ -143,7 +141,7 @@ async function main() {
   const chatBox = h('div', { class: 'chat-box' });
   const chatCard = h('div', { class: 'card chat-card' }, h('h4', { class: 'card-title' }, 'Чат'), chatBox);
 
-  const actionsCard = h('div', { class: 'card actions-card' }, btnDep, btnDraw, btnResign, btnAbort);
+  const actionsCard = h('div', { class: 'card actions-card' }, btnDep, btnDraw, btnResign);
 
   const sideCol = h('div', { class: 'side-col' }, connIndicator, drawBanner, depPanel, actionsCard, movesCard, chatCard);
 
@@ -190,12 +188,13 @@ async function main() {
     checkBanner.hidden = !isOwnKingInCheck();
   }
 
-  function applyState(s) {
+  function applyState(s, receivedAtMs = performance.now()) {
     if (s === null || typeof s !== 'object') return;
     if (state !== null && !(s.version > state.version)) return; // защита от перепутанного порядка
     const prevState = state;
     state = s;
-    receivedAt = performance.now();
+    receivedAt = receivedAtMs;
+    pauseRemainMs = Math.max(0, (s.clocks?.paused_until_ms ?? 0) - (s.clocks?.server_time_ms ?? 0));
     const spectator = isSpectator();
     const versionGrew = prevState !== null;
     // Звук хода: ply растёт только от ходов (деп, ничья, чат его не меняют).
@@ -231,12 +230,6 @@ async function main() {
     depPanel.hidden = isClassic || spectator || mode === 'idle';
     drawBanner.hidden = spectator
       || !(state.draw_offer_by !== null && state.draw_offer_by !== state.you && state.status === 'active');
-    btnAbort.hidden = spectator || !(
-      state.status === 'active'
-      && state.ply < 2
-      && (state.deps?.white_used ?? 0) === 0
-      && (state.deps?.black_used ?? 0) === 0
-    );
 
     if (spectator) {
       if (state.status !== 'active' && !endShown) scheduleEnd();
@@ -544,7 +537,7 @@ async function main() {
     // Во время анимации депа часы стоят: сервер даёт депающему паузу (DEP_CLOCK_PAUSE_MS).
     if (fxPending > 0) return;
     const clocks = state.clocks;
-    const delta = performance.now() - receivedAt;
+    const delta = Math.max(0, (performance.now() - receivedAt) - pauseRemainMs);
     for (const color of ['white', 'black']) {
       const panel = panelFor(color);
       if (panel === null) continue;
@@ -608,7 +601,6 @@ async function main() {
     if (state !== null && state.draw_offer_by === state.you) btnDraw.textContent = 'Ничья предложена';
     else btnDraw.textContent = 'Предложить ничью';
     btnResign.disabled = !actionClickable();
-    btnAbort.disabled = !actionClickable();
     boardRender();
   }
 
@@ -813,8 +805,9 @@ async function main() {
           target,
           expected_version: expectedVersion,
         });
+        const stateReceivedAt = performance.now();
         await playDep(boardApi, res, { mine: true });
-        applyState(res.state);
+        applyState(res.state, stateReceivedAt);
       } catch (e) {
         toast(e.message, 'error');
         if (e.code === 'VERSION_CONFLICT') await refreshState();
@@ -1042,7 +1035,8 @@ async function main() {
   // ---- WS ----
   function onMessage(msg) {
     if (msg.type === 'state') {
-      enqueue(() => applyState(msg.data));
+      const stateReceivedAt = performance.now();
+      enqueue(() => applyState(msg.data, stateReceivedAt));
     } else if (msg.type === 'dep') {
       const data = msg.data;
       if (data && data.by !== (state?.you ?? null) && viewing === null) {

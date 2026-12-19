@@ -18,6 +18,7 @@ const REASON_RU = {
 };
 
 let items = [];
+let maxInputs = 10;
 const selected = new Set();
 let target = null;
 let rotation = 180; // стрелка в покое — внизу, в центре дуги
@@ -113,8 +114,8 @@ function toggleItem(id) {
   if (selected.has(id)) {
     selected.delete(id);
   } else {
-    if (selected.size >= 10) {
-      toast('Не больше 10 предметов', 'error');
+    if (selected.size >= maxInputs) {
+      toast('Не больше ' + String(maxInputs) + ' предметов', 'error');
       return;
     }
     const item = items.find((it) => it.id === id);
@@ -291,7 +292,13 @@ async function loadInventory() {
 
 let targets = [];
 try {
-  targets = await api('GET', '/item-defs?upgrade_target=true');
+  const [cfg, targetList] = await Promise.all([
+    api('GET', '/config').catch(() => null),
+    api('GET', '/item-defs?upgrade_target=true'),
+  ]);
+  const parsedMax = Number(cfg?.upgrade_max_inputs);
+  if (Number.isInteger(parsedMax) && parsedMax > 0) maxInputs = parsedMax;
+  targets = targetList;
   await loadInventory();
   renderInventory();
   renderTargets();

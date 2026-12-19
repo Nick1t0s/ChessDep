@@ -66,7 +66,8 @@ async def register(
             raise AppError(409, "EMAIL_TAKEN", "Email уже занят") from exc
         raise
     starting_balance = int(await get_setting(db, "starting_balance"))
-    await apply_delta(db, user.id, starting_balance, "signup_bonus")
+    if starting_balance > 0:
+        await apply_delta(db, user.id, starting_balance, "signup_bonus")
     await grant_base_items(db, user.id, clock.now())
     token = await create_session(
         db, user.id, ip, request.headers.get("user-agent")

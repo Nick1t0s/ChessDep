@@ -100,7 +100,7 @@ async def test_rematch_acceptance_copies_time_control_and_opponent(
 
 
 @pytest.mark.asyncio
-async def test_rematch_aborted_or_active_denied(
+async def test_rematch_active_denied_and_abort_disabled(
     alice: AsyncClient, bob: AsyncClient, db, rng
 ):
     # Active game rematch denied
@@ -109,15 +109,15 @@ async def test_rematch_aborted_or_active_denied(
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "GAME_NOT_FINISHED"
 
-    # Abort game
-    await alice.post(f"/api/v1/games/{game_id}/abort")
-    game = await db.get(Game, uuid.UUID(game_id))
-    assert game.status == "aborted"
+    # Abort disabled
+    resp_abort_call = await alice.post(f"/api/v1/games/{game_id}/abort")
+    assert resp_abort_call.status_code == 400
+    assert resp_abort_call.json()["error"]["code"] == "ABORT_NOT_ALLOWED"
 
-    # Rematch on aborted game denied
-    resp_abort = await alice.post(f"/api/v1/games/{game_id}/rematch")
-    assert resp_abort.status_code == 400
-    assert resp_abort.json()["error"]["code"] == "GAME_NOT_FINISHED"
+    # Resign finishes game
+    assert (await alice.post(f"/api/v1/games/{game_id}/resign")).status_code == 200
+    game = await db.get(Game, uuid.UUID(game_id))
+    assert game.status == "finished"
 
 
 @pytest.mark.asyncio

@@ -108,6 +108,7 @@ async def buy_listing(
     user: UserDep,
     db: DbDep,
 ) -> ListingOut:
+    await hit(f"rl:market:{user.id}", 5, 1)
     listing = await market_service.buy_listing(db, user, listing_id, clock.now())
     seller_login = (
         await db.scalar(select(User.login).where(User.id == listing.seller_id))

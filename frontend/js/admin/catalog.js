@@ -138,16 +138,18 @@ function createSetForm(root) {
   const nameIn = h('input', { type: 'text', name: 'name', required: true });
   const descIn = h('textarea', { name: 'description', rows: 3 });
 
+  const submitBtn = h('button', { type: 'submit', class: 'btn btn-gold' }, 'Создать');
   const form = h('form', { class: 'admin-form' },
     field('Код', codeIn),
     field('Название', nameIn),
     field('Описание', descIn),
-    h('div', { class: 'admin-row' },
-      h('button', { type: 'submit', class: 'btn btn-gold' }, 'Создать')),
+    h('div', { class: 'admin-row' }, submitBtn),
   );
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (submitBtn.disabled) return;
+    submitBtn.disabled = true;
     try {
       const created = await api('POST', '/admin/sets', {
         code: codeIn.value.trim(),
@@ -158,6 +160,8 @@ function createSetForm(root) {
       await renderDetail(root, created.id);
     } catch (err) {
       toast(err.message, 'error');
+    } finally {
+      if (submitBtn.isConnected) submitBtn.disabled = false;
     }
   });
 
@@ -294,8 +298,9 @@ function collectionSkinsTable(root, d, c) {
       h('td', {}, RARITY_RU[def.rarity] ?? def.rarity),
       h('td', { class: 'mono' }, fmtCrystals(def.value)),
       h('td', {}, def.is_upgrade_target ? 'Да' : 'Нет'),
-      h('td', {},
-        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openEditModal(root, d, def) }, 'Изменить')),
+      h('td', {}, d.is_base
+        ? ''
+        : h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openEditModal(root, d, def) }, 'Изменить')),
     ));
   }
 
@@ -321,6 +326,7 @@ function createCollectionForm(root, d) {
 
   const rows = [...WHITE_SLOTS, ...BLACK_SLOTS].map(makePiecesRow);
 
+  const submitBtn = h('button', { type: 'submit', class: 'btn btn-gold' }, 'Создать');
   const form = h('form', { class: 'admin-form' },
     field('Код', codeIn),
     field('Название', nameIn),
@@ -336,12 +342,12 @@ function createCollectionForm(root, d) {
       )),
       h('tbody', {}, ...rows.map((r) => r.tr)),
     ),
-    h('div', { class: 'admin-row' },
-      h('button', { type: 'submit', class: 'btn btn-gold' }, 'Создать')),
+    h('div', { class: 'admin-row' }, submitBtn),
   );
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (submitBtn.disabled) return;
     const pieces = [];
     for (const row of rows) {
       const value = Number(row.valIn.value);
@@ -358,6 +364,7 @@ function createCollectionForm(root, d) {
         is_upgrade_target: row.upIn.checked,
       });
     }
+    submitBtn.disabled = true;
     try {
       await api('POST', '/admin/sets/' + encodeURIComponent(d.id) + '/collections', {
         code: codeIn.value.trim(),
@@ -369,6 +376,8 @@ function createCollectionForm(root, d) {
       await renderDetail(root, d.id);
     } catch (err) {
       toast(err.message, 'error');
+    } finally {
+      if (submitBtn.isConnected) submitBtn.disabled = false;
     }
   });
 
@@ -436,8 +445,9 @@ function boardsSection(root, d) {
         h('td', {}, def.name),
         h('td', {}, RARITY_RU[def.rarity] ?? def.rarity),
         h('td', { class: 'mono' }, fmtCrystals(def.value)),
-        h('td', {},
-          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openEditModal(root, d, def) }, 'Изменить')),
+        h('td', {}, d.is_base
+          ? ''
+          : h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onClick: () => openEditModal(root, d, def) }, 'Изменить')),
       ];
       if (d.status === 'draft') {
         tds.push(h('td', {},
@@ -488,6 +498,7 @@ function createBoardForm(root, d) {
   const extPickers = exteriorPickers('board', null);
   const upIn = h('input', { type: 'checkbox', name: 'target', checked: true });
 
+  const submitBtn = h('button', { type: 'submit', class: 'btn btn-gold' }, 'Создать');
   const form = h('form', { class: 'admin-form' },
     field('Код', codeIn),
     field('Название', nameIn),
@@ -496,12 +507,12 @@ function createBoardForm(root, d) {
     field('Картинка 1088×1088', picker.el),
     ...EXTERIORS.map((ext) => field('Картинка: ' + EXTERIOR_RU[ext], extPickers[ext].el)),
     field('Цель апгрейда', upIn),
-    h('div', { class: 'admin-row' },
-      h('button', { type: 'submit', class: 'btn btn-gold' }, 'Создать')),
+    h('div', { class: 'admin-row' }, submitBtn),
   );
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (submitBtn.disabled) return;
     const value = Number(valIn.value);
     if (!Number.isInteger(value) || value < 1) {
       toast('Ценность должна быть целым числом ≥ 1', 'error');
@@ -512,6 +523,7 @@ function createBoardForm(root, d) {
       toast('Загрузите основную картинку и картинки всех качеств', 'error');
       return;
     }
+    submitBtn.disabled = true;
     try {
       await api('POST', '/admin/sets/' + encodeURIComponent(d.id) + '/boards', {
         code: codeIn.value.trim(),
@@ -525,6 +537,8 @@ function createBoardForm(root, d) {
       await renderDetail(root, d.id);
     } catch (err) {
       toast(err.message, 'error');
+    } finally {
+      if (submitBtn.isConnected) submitBtn.disabled = false;
     }
   });
 

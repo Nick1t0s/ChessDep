@@ -470,29 +470,20 @@ async def test_draw_offer_cleared_by_opponent_move(alice, bob, rng, db) -> None:
 async def test_abort(alice, bob, rng) -> None:
     game_id = await start_game(alice, bob, rng)
     resp = await bob.post(f"/api/v1/games/{game_id}/abort")
-    assert resp.status_code == 200, resp.text
-    state = resp.json()
-    assert state["status"] == "aborted"
-    assert state["end_reason"] == "abort"
-    assert state["result"] is None
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "ABORT_NOT_ALLOWED"
 
     async with SessionLocal() as db:
         game = await db.get(Game, uuid.UUID(game_id))
-        white = await db.get(User, game.white_id)
-        black = await db.get(User, game.black_id)
-    assert game.white_elo_after is None
-    assert game.black_elo_after is None
-    assert white.elo == 1200
-    assert black.elo == 1200
-    assert game.white_reward is None
-    assert game.black_reward is None
+    assert game.status == "active"
+    assert game.clock_running is True
+    assert game.abort_deadline is None
 
-    game_id2 = await start_game(alice, bob, rng)
-    resp = await alice.post(f"/api/v1/games/{game_id2}/move", json={"uci": "e2e4"})
+    resp = await alice.post(f"/api/v1/games/{game_id}/move", json={"uci": "e2e4"})
     assert resp.status_code == 200
-    resp = await bob.post(f"/api/v1/games/{game_id2}/move", json={"uci": "e7e5"})
+    resp = await bob.post(f"/api/v1/games/{game_id}/move", json={"uci": "e7e5"})
     assert resp.status_code == 200
-    resp = await alice.post(f"/api/v1/games/{game_id2}/abort")
+    resp = await alice.post(f"/api/v1/games/{game_id}/abort")
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "ABORT_NOT_ALLOWED"
 
@@ -680,7 +671,7 @@ async def test_dep_event_records_post_think_clocks(alice, bob, rng, frozen) -> N
     assert ev.white_ms == resp.json()["state"]["clocks"]["white_ms"]
 
 
-async def test_black_afk_after_white_turn1_dep_aborts_without_elo_loss(alice, bob, rng, frozen) -> None:
+async def test_black_afk_after_white_turn1_dep_times_out_rated(alice, bob, rng, frozen) -> None:
     import app.core.clock as clock
     from app.worker import tick_clocks
 
@@ -688,12 +679,36 @@ async def test_black_afk_after_white_turn1_dep_aborts_without_elo_loss(alice, bo
     rng.values = [0.0]
     assert (await alice.post(f"/api/v1/games/{game_id}/dep", json={"square": "b1", "target": "Q"})).status_code == 200
 
-    # Чёрные (black_deps == 0) не делают ни хода, ни депа до abort_deadline -> аннулирование без потери Elo.
-    frozen.advance(35)
+    # Чёрные не делают ни хода, ни депа до окончания часов -> рейтинговое поражение по времени.
+    frozen.advance(185)
     await tick_clocks(clock.now())
     state = (await alice.get(f"/api/v1/games/{game_id}")).json()
-    assert state["status"] == "aborted"
-    assert state["end_reason"] == "abort_no_first_move"
-    assert state["result"] is None
-    assert (await alice.get("/api/v1/me")).json()["elo"] == 1200
-    assert (await bob.get("/api/v1/me")).json()["elo"] == 1200
+    assert state["status"] == "finished"
+    assert state["end_reason"] == "timeout"
+    assert state["result"] == "white"
+    assert (await alice.get("/api/v1/me")).json()["elo"] == 1216
+    assert (await bob.get("/api/v1/me")).json()["elo"] == 1184
+
+
+async def test_zero_draw_reward_does_not_burn_daily_limit(alice, bob, rng) -> None:
+    await _set_setting("game_draw_reward", 0)
+    await _set_setting("reward_games_per_day", 1)
+
+    game_id = await start_game(alice, bob, rng)
+    await set_fen(game_id, "4k3/8/8/8/8/8/8/4K3 w - - 0 1", ply=20)
+    assert (await alice.post(f"/api/v1/games/{game_id}/draw/offer")).status_code == 200
+    assert (await bob.post(f"/api/v1/games/{game_id}/draw/accept")).status_code == 200
+
+    async with SessionLocal() as db:
+        draw_rows = (await db.scalars(select(Ledger).where(Ledger.reason == "game_draw"))).all()
+    assert draw_rows == []
+
+    game_id2 = await start_game(alice, bob, rng)
+    await set_fen(game_id2, "4k3/8/8/8/8/8/8/4K3 w - - 0 1", ply=20)
+    assert (await bob.post(f"/api/v1/games/{game_id2}/resign")).status_code == 200
+
+    async with SessionLocal() as db:
+        game2 = await db.get(Game, uuid.UUID(game_id2))
+        win_rows = (await db.scalars(select(Ledger).where(Ledger.reason == "game_win"))).all()
+    assert game2.white_reward == 100
+    assert len(win_rows) == 1

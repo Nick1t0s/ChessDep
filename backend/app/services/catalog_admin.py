@@ -233,9 +233,8 @@ async def retire_set(
 
 
 async def _draft_set(db: AsyncSession, set_id: int) -> ItemSet:
-    item_set = await db.get(ItemSet, set_id)
-    if item_set is None:
-        raise SET_NOT_FOUND
+    await _lock_catalog(db)
+    item_set = await _lock_set(db, set_id)
     if item_set.status != "draft":
         raise SET_NOT_DRAFT
     return item_set
@@ -311,11 +310,12 @@ async def patch_collection(
 
 
 async def delete_collection(db: AsyncSession, admin: User, collection_id: int) -> None:
+    await _lock_catalog(db)
     collection = await db.get(Collection, collection_id)
     if collection is None:
         raise COLLECTION_NOT_FOUND
-    item_set = await db.get(ItemSet, collection.set_id)
-    if item_set is None or item_set.status != "draft":
+    item_set = await _lock_set(db, collection.set_id)
+    if item_set.status != "draft":
         raise SET_NOT_DRAFT
     case_ids = select(Case.id).where(Case.collection_id == collection.id)
     await db.execute(delete(DailyRewardPool).where(DailyRewardPool.case_id.in_(case_ids)))
@@ -389,11 +389,12 @@ async def patch_item_def(
 
 
 async def delete_item_def(db: AsyncSession, admin: User, item_def_id: int) -> None:
+    await _lock_catalog(db)
     item_def = await db.get(ItemDef, item_def_id)
     if item_def is None:
         raise ITEM_DEF_NOT_FOUND
-    item_set = await db.get(ItemSet, item_def.set_id)
-    if item_def.kind == "piece" or item_set is None or item_set.status != "draft":
+    item_set = await _lock_set(db, item_def.set_id)
+    if item_def.kind == "piece" or item_set.status != "draft":
         raise ITEM_DEF_LOCKED
     await db.execute(delete(CaseDrop).where(CaseDrop.item_def_id == item_def.id))
     await db.delete(item_def)
@@ -404,6 +405,7 @@ async def delete_item_def(db: AsyncSession, admin: User, item_def_id: int) -> No
 
 
 async def create_case(db: AsyncSession, admin: User, body: CaseCreateIn) -> Case:
+    await _lock_catalog(db)
     if body.kind == "set":
         item_set = await db.get(ItemSet, body.set_id)
         if item_set is None:
@@ -462,6 +464,12 @@ async def patch_case(db: AsyncSession, admin: User, case_id: int, body: CasePatc
         case.sale_starts_at = body.sale_starts_at
     if "sale_ends_at" in fields:
         case.sale_ends_at = body.sale_ends_at
+    if (
+        case.status == "on_sale"
+        and case.stock_limit is not None
+        and case.sold_count >= case.stock_limit
+    ):
+        case.status = "off_sale"
     _audit(
         db, admin, "case.patch", f"case:{case.id}", body.model_dump(mode="json", exclude_unset=True)
     )
@@ -668,8 +676,24 @@ async def unpublish_case(db: AsyncSession, admin: User, case_id: int) -> Case:
 async def set_daily_pool(
     db: AsyncSession, admin: User, entries: list[DailyPoolEntryIn]
 ) -> None:
+    await _lock_catalog(db)
+    case_ids = sorted({entry.case_id for entry in entries})
+    cases_by_id: dict[int, Case] = {}
+    if case_ids:
+        cases_by_id = {
+            c.id: c
+            for c in (
+                await db.scalars(
+                    select(Case)
+                    .where(Case.id.in_(case_ids))
+                    .order_by(Case.id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+        }
     for entry in entries:
-        case = await db.get(Case, entry.case_id)
+        case = cases_by_id.get(entry.case_id)
         if case is None or case.status == "draft":
             raise CASE_NOT_AVAILABLE
     await db.execute(delete(DailyRewardPool))

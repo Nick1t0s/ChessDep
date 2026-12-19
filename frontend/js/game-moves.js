@@ -43,7 +43,10 @@ export function createMoveList(container, { onSelect } = {}) {
 
   function depText(ev) {
     const p = ev.payload ?? {};
-    return '⚡ ' + PIECE_NAME_RU[p.from] + ' → ' + PIECE_NAME_RU[p.to] + (p.success ? ' ✓' : ' ✗');
+    const side = ev.actor === 'white' ? 'Белые' : (ev.actor === 'black' ? 'Чёрные' : '');
+    const square = p.square ? (' ' + p.square) : '';
+    const prefix = side ? (side + ' ') : '';
+    return '⚡ ' + prefix + (PIECE_NAME_RU[p.from] ?? p.from ?? '') + square + ' → ' + (PIECE_NAME_RU[p.to] ?? p.to ?? '') + (p.success ? ' ✓' : ' ✗');
   }
 
   function sysText(ev) {

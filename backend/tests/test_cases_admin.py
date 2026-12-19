@@ -423,3 +423,78 @@ async def test_grant_item_and_case(admin, alice, db) -> None:
     audits = (await db.scalars(select(AdminAudit).order_by(AdminAudit.id))).all()
     grants = [a for a in audits if a.action == "user.grant_item"]
     assert len(grants) == 2
+
+
+async def test_patch_case_stock_limit_equals_sold_turns_off_sale(admin, db) -> None:
+    from app.models import Case
+
+    data = await create_set_with_collection(admin, code="stockset", name="StockSet")
+    resp = await admin.post(f"/api/v1/admin/sets/{data['set_id']}/release")
+    assert resp.status_code == 200, resp.text
+    cs = await create_case(admin, "stock-case", "set", set_id=data["set_id"])
+    resp = await admin.post(f"/api/v1/admin/cases/{cs['id']}/drops/auto", json={})
+    assert resp.status_code == 200, resp.text
+    resp = await admin.post(f"/api/v1/admin/cases/{cs['id']}/publish")
+    assert resp.status_code == 200, resp.text
+
+    row = await db.get(Case, cs["id"])
+    row.sold_count = 5
+    await db.commit()
+
+    resp = await admin.patch(f"/api/v1/admin/cases/{cs['id']}", json={"stock_limit": 5})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "off_sale"
+
+
+async def test_list_item_defs_include_retired(admin) -> None:
+    data = await create_set_with_collection(admin, code="retset", name="RetSet")
+    resp = await admin.post(f"/api/v1/admin/sets/{data['set_id']}/release")
+    assert resp.status_code == 200, resp.text
+    resp = await admin.post(f"/api/v1/admin/sets/{data['set_id']}/retire")
+    assert resp.status_code == 200, resp.text
+
+    default_ids = {d["id"] for d in (await admin.get("/api/v1/admin/item-defs")).json()}
+    with_retired_ids = {
+        d["id"] for d in (await admin.get("/api/v1/admin/item-defs?include_retired=true")).json()
+    }
+    assert data["skin_id"] not in default_ids
+    assert data["skin_id"] in with_retired_ids
+
+
+async def test_public_config_includes_upgrade_max_inputs(admin, alice) -> None:
+    resp = await alice.get("/api/v1/config")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["upgrade_max_inputs"] == 10
+
+    upd = await admin.put("/api/v1/admin/settings/upgrade_max_inputs", json={"value": 7})
+    assert upd.status_code == 200, upd.text
+    resp2 = await alice.get("/api/v1/config")
+    assert resp2.status_code == 200, resp2.text
+    assert resp2.json()["upgrade_max_inputs"] == 7
+
+
+async def test_catalog_locks_prevent_race_mutations(admin) -> None:
+    import asyncio
+
+    data = await create_set_with_collection(admin, code="raceset", name="RaceSet")
+    set_id = data["set_id"]
+    coll_id = data["collection_id"]
+
+    # Конкурентный выпуск и удаление коллекции: либо выпуск не прошёл (пустой набор), либо удаление отклонено.
+    rel_resp, del_resp = await asyncio.gather(
+        admin.post(f"/api/v1/admin/sets/{set_id}/release"),
+        admin.delete(f"/api/v1/admin/collections/{coll_id}"),
+    )
+    assert {rel_resp.status_code, del_resp.status_code} != {200, 204}
+    detail = (await admin.get(f"/api/v1/admin/sets/{set_id}")).json()
+    if detail["status"] == "released":
+        assert len(detail["collections"]) == 1
+
+    # Конкурентная установка пула ежедневных наград и удаление чернового кейса не дают 500.
+    cs = await create_case(admin, "race-case", "custom")
+    pool_resp, del_case_resp = await asyncio.gather(
+        admin.put("/api/v1/admin/daily-reward-pool", json=[{"case_id": cs["id"], "weight": 1}]),
+        admin.delete(f"/api/v1/admin/cases/{cs['id']}"),
+    )
+    assert pool_resp.status_code < 500
+    assert del_case_resp.status_code < 500

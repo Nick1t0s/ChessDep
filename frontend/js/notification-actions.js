@@ -129,7 +129,11 @@ async function handleAction(container, item, action, onUpdate) {
       return;
     }
 
-    toast(action === 'accept' ? 'Приглашение принято' : 'Приглашение отклонено', 'info');
+    const isFriendReq = item.kind === 'friend_request';
+    const msg = action === 'accept'
+      ? (isFriendReq ? 'Заявка в друзья принята' : 'Приглашение принято')
+      : (isFriendReq ? 'Заявка в друзья отклонена' : 'Приглашение отклонено');
+    toast(msg, 'info');
     renderInto(container, item, onUpdate);
 
     if (typeof onUpdate === 'function') {

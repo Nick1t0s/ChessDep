@@ -541,3 +541,12 @@ async def test_set_filter_includes_collection_case(alice, admin) -> None:
     )
     assert auto_resp.status_code == 400
     assert auto_resp.json()["error"]["code"] == "DROP_ITEM_NOT_AVAILABLE"
+
+
+async def test_buy_listing_rate_limited(alice, bob) -> None:
+    codes = []
+    for _ in range(6):
+        resp = await bob.post("/api/v1/market/listings/99999999/buy")
+        codes.append(resp.status_code)
+    assert codes[-1] == 429
+    assert (await bob.post("/api/v1/market/listings/99999999/buy")).json()["error"]["code"] == "RATE_LIMITED"

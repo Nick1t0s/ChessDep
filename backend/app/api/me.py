@@ -69,7 +69,7 @@ async def change_password(
         raise AppError(400, "WRONG_PASSWORD", "Неверный пароль")
     session_id = getattr(request.state, "session_id", None)
     if session_id is not None and not await verify_session_active(db, locked.id, session_id):
-        raise AppError(401, "UNAUTHORIZED", "Требуется авторизация")
+        raise AppError(401, "UNAUTHENTICATED", "Требуется вход")
     locked.password_hash = new_hash
     await revoke_all(db, locked.id, except_session_id=session_id)
 
