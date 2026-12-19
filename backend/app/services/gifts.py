@@ -120,8 +120,10 @@ async def list_gifts(
     if before_id is not None:
         query = query.where(ItemTransfer.id < before_id)
     rows = list(
-        (await db.scalars(query.order_by(ItemTransfer.id.desc()).limit(limit))).all()
+        (await db.scalars(query.order_by(ItemTransfer.id.desc()).limit(limit + 1))).all()
     )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
 
     user_ids = set()
     for transfer in rows:
@@ -174,7 +176,7 @@ async def list_gifts(
             )
             .values(read=True)
         )
-    next_cursor = result[-1].id if len(result) == limit else None
+    next_cursor = result[-1].id if has_more and result else None
     return GiftsPage(items=result, next_cursor=next_cursor)
 
 

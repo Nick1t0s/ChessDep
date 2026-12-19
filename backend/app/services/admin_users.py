@@ -3,7 +3,7 @@ from typing import Any
 
 import app.core.clock as clock
 from pydantic import ValidationError
-from sqlalchemy import BigInteger, cast, func, select
+from sqlalchemy import BigInteger, cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,15 +13,18 @@ from app.db import SessionLocal, after_commit
 from app.models import (
     ActivePlayer,
     AdminAudit,
+    Invite,
     MarketListing,
     Setting,
     User,
 )
+from app.models.social import InviteDelivery, Notification
 from app.services import games as games_service
 from app.services import market as market_service
 from app.services import matchmaking
 from app.services.economy import apply_delta, lock_user, lock_user_lifecycle
 from app.services.settings import DEFAULTS, SETTINGS_SCHEMA, clear_cache
+from app.services.social_settings import lock_social_user
 
 _USER_NOT_FOUND = AppError(404, "USER_NOT_FOUND", "Пользователь не найден")
 _CANNOT_BAN_SELF = AppError(400, "CANNOT_BAN_SELF", "Нельзя забанить себя")
@@ -54,8 +57,9 @@ async def get_setting_current(db: AsyncSession, key: str) -> Any:
 async def ban_user(db: AsyncSession, admin: User, user_id: int, reason: str, now: datetime) -> User:
     if user_id == admin.id:
         raise _CANNOT_BAN_SELF
-    # Транзакционная advisory-блокировка верхнего уровня сериализует бан/разбан
-    # с create_game/create_listing, не нарушая порядок блокировок ниже.
+    # Порядок блокировок: lock_social_user → lock_user_lifecycle → Invite → InviteDelivery
+    # → MarketListing → Game → User → Notification.
+    await lock_social_user(db, user_id)
     await lock_user_lifecycle(db, user_id)
 
     user = await db.scalar(
@@ -65,6 +69,41 @@ async def ban_user(db: AsyncSession, admin: User, user_id: int, reason: str, now
         raise _USER_NOT_FOUND
     if user.role == "admin":
         raise _CANNOT_BAN_ADMIN
+
+    # 1. Протушим неиспользованные инвайты забаненного и отклоним pending доставки.
+    unused_invites = list(
+        (
+            await db.scalars(
+                select(Invite)
+                .where(Invite.creator_id == user_id, Invite.game_id.is_(None))
+                .order_by(Invite.code)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+    affected_codes: list[str] = []
+    for inv in unused_invites:
+        affected_codes.append(inv.code)
+        if inv.expires_at > now:
+            inv.expires_at = now
+    if affected_codes:
+        pending_deliveries = list(
+            (
+                await db.scalars(
+                    select(InviteDelivery)
+                    .where(
+                        InviteDelivery.code.in_(affected_codes),
+                        InviteDelivery.status == "pending",
+                    )
+                    .order_by(InviteDelivery.code, InviteDelivery.recipient_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+        )
+        for deliv in pending_deliveries:
+            deliv.status = "declined"
 
     # 2. Активные лоты по возрастанию id: лот → предмет на каждый.
     listing_ids = list(
@@ -97,6 +136,27 @@ async def ban_user(db: AsyncSession, admin: User, user_id: int, reason: str, now
     was_banned = banned.is_banned
     banned.is_banned = True
     await revoke_all(db, user_id)
+
+    # 4b. Помечаем прочитанными непрочитанные социальные уведомления от забаненного.
+    uid_str = str(user_id)
+    notif_match = or_(
+        Notification.data["actor_id"].astext == uid_str,
+        Notification.data["requester_id"].astext == uid_str,
+    )
+    if affected_codes:
+        notif_match = or_(
+            notif_match,
+            Notification.data["invite_code"].astext.in_(affected_codes),
+        )
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.read.is_(False),
+            Notification.kind.in_(("friend_request", "match_invite")),
+            notif_match,
+        )
+        .values(read=True)
+    )
 
     # 5. Очередь матчмейкинга — только после коммита (Redis), с перепроверкой бана
     # под lock_user_lifecycle, чтобы запоздавший хук не отменил поиск после разбана.

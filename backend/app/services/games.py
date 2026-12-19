@@ -414,11 +414,23 @@ async def do_dep(
     return game, resolution, roll_id
 
 
+def _settle_active_clock(game: Game, now: datetime) -> None:
+    if game.status == "active" and game.clock_running:
+        turn = turn_color(game)
+        left = remaining_ms(game, turn, now)
+        if turn == "white":
+            game.white_ms = left
+        else:
+            game.black_ms = left
+        game.clock_running = False
+
+
 async def forfeit(db: AsyncSession, game: Game, color: str, now: datetime) -> GameOver | None:
     """Сдача цвета color в уже заблокированной партии. Не active — без действий."""
     if game.status != "active":
         return None
     opponent = "black" if color == "white" else "white"
+    _settle_active_clock(game, now)
     bump(game)
     add_event(db, game, actor=color, kind="resign", payload={})
     game_over = await finish_game(db, game, opponent, "resign", now)
@@ -470,6 +482,7 @@ async def do_draw_accept(
     game, color = await _guard_action(db, user.id, game_id, expected_version, now)
     if game.draw_offer_by is None or game.draw_offer_by == color:
         raise AppError(400, "NO_DRAW_OFFER", "Встречного предложения ничьей нет")
+    _settle_active_clock(game, now)
     bump(game)
     add_event(db, game, actor=color, kind="draw_accept", payload={})
     game_over = await finish_game(db, game, "draw", "agreement", now)
@@ -544,13 +557,7 @@ async def finish_game(
     now: datetime,
     aborted: bool = False,
 ) -> GameOver:
-    if game.status == "active":
-        turn = turn_color(game)
-        left = remaining_ms(game, turn, now)
-        if turn == "white":
-            game.white_ms = left
-        else:
-            game.black_ms = left
+    _settle_active_clock(game, now)
     game.clock_running = False
     game.status = "aborted" if aborted else "finished"
     game.result = result

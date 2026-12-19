@@ -17,6 +17,8 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  width: 100%;
 }
 
 .side-col {
@@ -72,7 +74,7 @@
 
   .board-side { align-items: flex-start; }
 
-  .player-panel, .check-banner { max-width: 720px; width: 720px; }
+  .player-panel, .check-banner { width: min(100%, 100vw - 32px, 100vh - 140px, 720px); max-width: 100%; }
 
   .side-col { position: sticky; top: 64px; }
 }

@@ -420,7 +420,7 @@ def run_tests(root_dir: str, artifacts_dir: str, headless: bool, chromium_path: 
             assert tc.post_gifts[0]['item_id'] == 101
 
             # Modal explicitly closes on success
-            page.wait_for_selector('.overlay:not(.open)', timeout=5000)
+            page.wait_for_selector('.overlay:not(.open)', state='hidden', timeout=5000)
             tc.assert_no_errors()
 
         check('Gift modal friend selection and submission', t_gift_friend_selection)
@@ -470,7 +470,7 @@ def run_tests(root_dir: str, artifacts_dir: str, headless: bool, chromium_path: 
 
             assert len(tc.post_gifts) == 1, 'Expected POST /gifts with direct nickname'
             assert tc.post_gifts[0]['to_login'] == 'direct_user_99'
-            page.wait_for_selector('.overlay:not(.open)', timeout=5000)
+            page.wait_for_selector('.overlay:not(.open)', state='hidden', timeout=5000)
             tc.hold_search_query = None
             tc.assert_no_errors()
 
@@ -524,7 +524,7 @@ def run_tests(root_dir: str, artifacts_dir: str, headless: bool, chromium_path: 
 
             # 1 from error attempt + 1 from successful attempt = exactly 2 POSTs
             assert len(tc.post_gifts) == 2, f'Expected 2 requests, got {len(tc.post_gifts)}'
-            page.wait_for_selector('.overlay:not(.open)', timeout=5000)
+            page.wait_for_selector('.overlay:not(.open)', state='hidden', timeout=5000)
             tc.assert_no_errors()
 
         check('Gift error stays visible and blocks double submit', t_gift_error_stays_open_and_no_double_submit)

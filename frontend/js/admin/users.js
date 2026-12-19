@@ -183,7 +183,7 @@ async function renderDetail(host, id) {
   actions.appendChild(balanceBtn);
 
   const grantBtn = h('button', { type: 'button', class: 'btn btn-ghost' }, 'Выдать предмет');
-  grantBtn.addEventListener('click', () => openGrantModal(u, refresh));
+  grantBtn.addEventListener('click', () => openGrantModal(u, refresh, grantBtn));
   actions.appendChild(grantBtn);
 
   host.append(
@@ -240,6 +240,7 @@ function fmtDelta(delta) {
 // ---------- модалки ----------
 
 function openBanModal(u, refresh) {
+  const expectedSeq = viewSeq;
   const reason = h('textarea', { id: 'adm-ban-reason', rows: 4, maxlength: 200, placeholder: 'Причина бана' });
   const body = h('div', { class: 'admin-form' },
     h('div', { class: 'field' },
@@ -247,36 +248,34 @@ function openBanModal(u, refresh) {
       reason,
     ),
   );
-  let busy = false;
-  const closeFn = openModal({
+  openModal({
     title: 'Забанить: ' + u.login,
     titleAnim: 'none',
     body,
     actions: [
       { label: 'Отмена', kind: 'ghost' },
-      { label: 'Забанить', kind: 'danger', onClick: () => {
-        if (busy) return false;
+      { label: 'Забанить', kind: 'danger', onClick: async () => {
         const reasonText = reason.value.trim();
         if (reasonText.length === 0 || reasonText.length > 200) {
           toast('Укажите причину (1–200 символов)', 'error');
           return false;
         }
-        busy = true;
-        api('POST', '/admin/users/' + u.id + '/ban', { reason: reasonText })
-          .then(() => {
-            toast('Пользователь забанен', 'success');
-            closeFn();
-            refresh();
-          })
-          .catch((e) => toast(e.message, 'error'))
-          .finally(() => { busy = false; });
-        return false;
+        try {
+          await api('POST', '/admin/users/' + u.id + '/ban', { reason: reasonText });
+          toast('Пользователь забанен', 'success');
+          if (viewSeq === expectedSeq) refresh();
+          return true;
+        } catch (e) {
+          toast(e.message, 'error');
+          return false;
+        }
       } },
     ],
   });
 }
 
 function openBalanceModal(u, refresh) {
+  const expectedSeq = viewSeq;
   const delta = h('input', { id: 'adm-balance-delta', type: 'number', step: 1, autocomplete: 'off' });
   const comment = h('input', { id: 'adm-balance-comment', type: 'text', maxlength: 200, autocomplete: 'off' });
   const body = h('div', { class: 'admin-form' },
@@ -289,15 +288,13 @@ function openBalanceModal(u, refresh) {
       comment,
     ),
   );
-  let busy = false;
-  const closeFn = openModal({
+  openModal({
     title: 'Изменить баланс: ' + u.login,
     titleAnim: 'none',
     body,
     actions: [
       { label: 'Отмена', kind: 'ghost' },
-      { label: 'Сохранить', kind: 'gold', onClick: () => {
-        if (busy) return false;
+      { label: 'Сохранить', kind: 'gold', onClick: async () => {
         const raw = delta.value.trim();
         const num = Number(raw);
         if (raw === '' || !Number.isInteger(num) || num === 0) {
@@ -309,22 +306,24 @@ function openBalanceModal(u, refresh) {
           toast('Укажите комментарий (1–200 символов)', 'error');
           return false;
         }
-        busy = true;
-        api('POST', '/admin/users/' + u.id + '/balance', { delta: num, comment: commentText })
-          .then(() => {
-            toast('Баланс изменён', 'success');
-            closeFn();
-            refresh();
-          })
-          .catch((e) => toast(e.message, 'error'))
-          .finally(() => { busy = false; });
-        return false;
+        try {
+          await api('POST', '/admin/users/' + u.id + '/balance', { delta: num, comment: commentText });
+          toast('Баланс изменён', 'success');
+          if (viewSeq === expectedSeq) refresh();
+          return true;
+        } catch (e) {
+          toast(e.message, 'error');
+          return false;
+        }
       } },
     ],
   });
 }
 
-async function openGrantModal(u, refresh) {
+async function openGrantModal(u, refresh, triggerBtn) {
+  if (triggerBtn && triggerBtn.disabled) return;
+  const expectedSeq = viewSeq;
+  if (triggerBtn) triggerBtn.disabled = true;
   let defs = [];
   let cases = [];
   let sets = [];
@@ -337,7 +336,10 @@ async function openGrantModal(u, refresh) {
   } catch (e) {
     toast(e.message, 'error');
     return;
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
   }
+  if (viewSeq !== expectedSeq) return;
   const releasedSetCodes = new Set(
     (Array.isArray(sets) ? sets : []).filter((s) => s.status === 'released').map((s) => s.code),
   );
@@ -382,33 +384,30 @@ async function openGrantModal(u, refresh) {
       itemSel,
     ),
   );
-  let busy = false;
-  const closeFn = openModal({
+  openModal({
     title: 'Выдать предмет: ' + u.login,
     titleAnim: 'none',
     body,
     actions: [
       { label: 'Отмена', kind: 'ghost' },
-      { label: 'Выдать', kind: 'gold', onClick: () => {
-        if (busy) return false;
+      { label: 'Выдать', kind: 'gold', onClick: async () => {
         const itemId = Number(itemSel.value);
         if (!Number.isInteger(itemId)) {
           toast('Выберите предмет', 'error');
           return false;
         }
-        busy = true;
         const payload = kindSel.value === 'skin'
           ? { item_def_id: itemId }
           : { case_id: itemId };
-        api('POST', '/admin/users/' + u.id + '/grant-item', payload)
-          .then(() => {
-            toast('Предмет выдан', 'success');
-            closeFn();
-            refresh();
-          })
-          .catch((e) => toast(e.message, 'error'))
-          .finally(() => { busy = false; });
-        return false;
+        try {
+          await api('POST', '/admin/users/' + u.id + '/grant-item', payload);
+          toast('Предмет выдан', 'success');
+          if (viewSeq === expectedSeq) refresh();
+          return true;
+        } catch (e) {
+          toast(e.message, 'error');
+          return false;
+        }
       } },
     ],
   });

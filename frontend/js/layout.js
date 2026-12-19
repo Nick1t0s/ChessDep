@@ -87,6 +87,7 @@ export async function initLayout({ auth = 'required', active = '' } = {}) {
       startPresenceHeartbeat();
       // Legacy sale-toast poll stopped: central notification-center handles market_sale toasts & sound
       window.addEventListener('chessdep:market-sale', refreshBalanceOnSale);
+      window.addEventListener('chessdep:gift-received', loadGiftBadge);
       window.addEventListener('chessdep:notifications-updated', onNotificationsUpdated);
     } else {
       right.appendChild(h('a', { class: 'pill', href: '/login.html' }, 'Войти'));

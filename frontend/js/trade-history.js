@@ -176,7 +176,14 @@ filterBtn.addEventListener('click', () => {
 });
 
 dirSelect.addEventListener('change', () => {
+  const parsed = validateSkinId(defInput.value);
+  if (parsed === null) {
+    toast('ID скина должен быть положительным целым числом', 'error');
+    return;
+  }
   currentDirection = dirSelect.value;
+  currentDefId = parsed;
+  defInput.value = parsed;
   syncUrl();
   loadTrades(false);
 });

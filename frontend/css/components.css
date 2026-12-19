@@ -83,12 +83,13 @@
   background: rgba(4, 6, 12, .72);
   backdrop-filter: blur(4px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition: opacity .25s;
   padding: 16px;
 }
 
-.overlay.open { opacity: 1; pointer-events: auto; }
+.overlay.open { opacity: 1; visibility: visible; pointer-events: auto; }
 
 .modal {
   --accent: var(--gold);

@@ -61,8 +61,11 @@ async function main() {
   let pollInFlight = false;
   let rematchBtnRef = null;
   let rematchMsgRef = null;
+  let clockTimer = null;
+  let conn = null;
+  let wsOpenedOnce = false;
 
-  window.addEventListener('pagehide', cleanupRematch);
+  window.addEventListener('pagehide', cleanupPage);
   window.addEventListener('beforeunload', cleanupRematch);
 
   function cleanupRematch() {
@@ -71,6 +74,18 @@ async function main() {
       rematchPollTimer = null;
     }
     pollInFlight = false;
+  }
+
+  function cleanupPage() {
+    cleanupRematch();
+    if (clockTimer !== null) {
+      clearInterval(clockTimer);
+      clockTimer = null;
+    }
+    if (conn !== null) {
+      conn.close();
+      conn = null;
+    }
   }
 
   // ---- очередь событий: всё последовательно ----
@@ -190,7 +205,22 @@ async function main() {
 
   function applyState(s, receivedAtMs = performance.now()) {
     if (s === null || typeof s !== 'object') return;
-    if (state !== null && !(s.version > state.version)) return; // защита от перепутанного порядка
+    if (state !== null && s.version < state.version) return; // защита от перепутанного порядка
+    if (state !== null && s.version === state.version) {
+      const nextServerTime = s.clocks?.server_time_ms;
+      const curServerTime = state.clocks?.server_time_ms;
+      if (
+        typeof nextServerTime !== 'number'
+        || (typeof curServerTime === 'number' && nextServerTime < curServerTime)
+      ) {
+        return;
+      }
+      state = { ...state, clocks: s.clocks };
+      receivedAt = receivedAtMs;
+      pauseRemainMs = Math.max(0, (s.clocks?.paused_until_ms ?? 0) - (s.clocks?.server_time_ms ?? 0));
+      clockTick();
+      return;
+    }
     const prevState = state;
     state = s;
     receivedAt = receivedAtMs;
@@ -202,8 +232,8 @@ async function main() {
       playSound(state.last_action.san?.includes('x') ? 'capture' : 'move');
     }
 
-    // Игрок, чей сейчас ход, всегда смотрит актуальную позицию.
-    if (viewing !== null && versionGrew && !spectator && state.turn === state.you) exitView();
+    // Игрок, чей сейчас ход, всегда смотрит актуальную позицию; завершённую партию показываем сразу.
+    if (viewing !== null && versionGrew && (state.status !== 'active' || (!spectator && state.turn === state.you))) exitView();
 
     const isClassic = isClassicGame();
     gameModeBadge.textContent = isClassic ? 'Обычные шахматы' : 'С депом';
@@ -485,10 +515,12 @@ async function main() {
       opts.selected = selected;
       opts.hints = [];
       opts.captures = [];
+      const srcCell = pieceAt(selected);
       for (const uci of state?.legal_moves ?? []) {
         if (uci.slice(0, 2) !== selected) continue;
         const to = uci.slice(2, 4);
-        if (pieceAt(to)) opts.captures.push(to);
+        const isEnPassant = srcCell?.piece === 'P' && selected[0] !== to[0] && !pieceAt(to);
+        if (pieceAt(to) || isEnPassant) opts.captures.push(to);
         else opts.hints.push(to);
       }
     }
@@ -806,11 +838,13 @@ async function main() {
           expected_version: expectedVersion,
         });
         const stateReceivedAt = performance.now();
-        await playDep(boardApi, res, { mine: true });
+        if (viewing === null) {
+          await playDep(boardApi, res, { mine: true, shouldApply: () => viewing === null });
+        }
         applyState(res.state, stateReceivedAt);
       } catch (e) {
         toast(e.message, 'error');
-        if (e.code === 'VERSION_CONFLICT') await refreshState();
+        if (e.code === 'VERSION_CONFLICT' || e.code === 'TIME_EXPIRED') await refreshState();
       } finally {
         fxPending = Math.max(0, fxPending - 1);
         busy = false;
@@ -907,6 +941,7 @@ async function main() {
   }
 
   function openPromotion(matches) {
+    let picked = false;
     const body = h('div', { class: 'promo-row' });
     for (const suffix of ['q', 'r', 'b', 'n']) {
       const uci = matches.find((m) => m[4] === suffix);
@@ -917,6 +952,8 @@ async function main() {
       btn.appendChild(g);
       btn.appendChild(h('span', { class: 'promo-name' }, PIECE_NAME_RU[upper]));
       btn.addEventListener('click', () => {
+        if (picked || !interactionAllowed()) return;
+        picked = true;
         closePromo();
         sendMove(uci);
       });
@@ -926,7 +963,7 @@ async function main() {
   }
 
   function sendMove(uci) {
-    if (!state || state.status !== 'active') return;
+    if (!interactionAllowed()) return;
     selected = null;
     busy = true;
     boardRender();
@@ -947,7 +984,8 @@ async function main() {
 
   async function refreshState() {
     try {
-      applyState(await api('GET', '/games/' + id));
+      const s = await api('GET', '/games/' + id);
+      applyState(s, performance.now());
     } catch {
       /* состояние придёт по WS */
     }
@@ -964,7 +1002,7 @@ async function main() {
         applyState(res);
       } catch (e) {
         toast(e.message, 'error');
-        if (e.code === 'VERSION_CONFLICT') await refreshState();
+        if (e.code === 'VERSION_CONFLICT' || e.code === 'TIME_EXPIRED') await refreshState();
       } finally {
         busy = false;
         updateButtons();
@@ -984,7 +1022,7 @@ async function main() {
         applyState(res);
       } catch (e) {
         toast(e.message, 'error');
-        if (e.code === 'VERSION_CONFLICT') await refreshState();
+        if (e.code === 'VERSION_CONFLICT' || e.code === 'TIME_EXPIRED') await refreshState();
       } finally {
         busy = false;
         updateButtons();
@@ -1044,7 +1082,7 @@ async function main() {
         updateButtons();
         enqueue(async () => {
           try {
-            if (viewing === null) await playDep(boardApi, data, { mine: false });
+            if (viewing === null) await playDep(boardApi, data, { mine: false, shouldApply: () => viewing === null });
           } finally {
             fxPending = Math.max(0, fxPending - 1);
             updateButtons();
@@ -1063,7 +1101,8 @@ async function main() {
       forbidden = false;
       connIndicator.hidden = true;
       updateButtons();
-      chat.load();
+      if (wsOpenedOnce) chat.load();
+      wsOpenedOnce = true;
     } else if (status === 'reconnecting') {
       connIndicator.hidden = false;
       connIndicator.textContent = 'Соединение потеряно, переподключаемся…';
@@ -1076,8 +1115,6 @@ async function main() {
   }
 
   // ---- запуск ----
-  setInterval(() => clockTick(), 100);
-
   try {
     applyState(await api('GET', '/games/' + id));
   } catch (e) {
@@ -1085,10 +1122,12 @@ async function main() {
       h('p', {}, e.message || 'Партия недоступна.'),
       h('a', { href: '/index.html', class: 'btn btn-gold' }, 'В лобби'),
     );
-    gameMain.prepend(noGame);
+    clear(gameMain);
+    gameMain.appendChild(noGame);
     return;
   }
 
+  clockTimer = setInterval(() => clockTick(), 100);
   chat.load();
-  connectGame(id, { onMessage, onStatus });
+  conn = connectGame(id, { onMessage, onStatus });
 }

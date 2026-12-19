@@ -23,6 +23,7 @@ DEADLINES_KEY = "clock:deadlines"
 
 _CLOCK_TICK_S = 0.2
 _MATCHMAKING_TICK_S = 0.5
+_REBUILD_DEADLINES_S = 30.0
 _DEADLINE_BATCH = 50
 
 
@@ -84,13 +85,30 @@ async def main() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     try:
-        await rebuild_deadlines()
+        need_rebuild = False
+        last_rebuild = time.monotonic()
+        try:
+            await rebuild_deadlines()
+        except Exception:
+            logger.exception("initial rebuild_deadlines failed")
+            need_rebuild = True
         last_matchmaking = 0.0
         while not stop.is_set():
+            now_mono = time.monotonic()
+            if need_rebuild or now_mono - last_rebuild >= _REBUILD_DEADLINES_S:
+                try:
+                    await rebuild_deadlines()
+                except Exception:
+                    logger.exception("rebuild_deadlines failed")
+                    need_rebuild = True
+                else:
+                    need_rebuild = False
+                    last_rebuild = now_mono
             try:
                 await tick_clocks(clock.now())
             except Exception:
                 logger.exception("tick_clocks failed")
+                need_rebuild = True
             now_mono = time.monotonic()
             if now_mono - last_matchmaking >= _MATCHMAKING_TICK_S:
                 last_matchmaking = now_mono

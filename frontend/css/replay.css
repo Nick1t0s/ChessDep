@@ -1,4 +1,5 @@
 .rp-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+.rp-layout > * { min-width: 0; }
 @media (max-width: 900px) { .rp-layout { grid-template-columns: 1fr; } }
 .rp-head { margin-bottom: 10px; font-size: 14px; }
 .rp-head b { color: var(--text); }

@@ -22,6 +22,8 @@ main.append(
 document.body.appendChild(main);
 
 let errored = false;
+let liveInFlight = false;
+let liveTimer = null;
 
 function gameCard(g) {
   const isClassic = g.mode === 'classic';
@@ -45,6 +47,8 @@ function gameCard(g) {
 }
 
 async function reload() {
+  if (liveInFlight || document.visibilityState !== 'visible') return;
+  liveInFlight = true;
   let games;
   try {
     games = await api('GET', '/games/live?limit=50');
@@ -54,6 +58,8 @@ async function reload() {
       toast(e.message, 'error');
     }
     return;
+  } finally {
+    liveInFlight = false;
   }
   errored = false;
   clear(grid);
@@ -68,4 +74,10 @@ async function reload() {
 }
 
 await reload();
-setInterval(reload, 10000);
+liveTimer = setInterval(reload, 10000);
+window.addEventListener('pagehide', () => {
+  if (liveTimer !== null) {
+    clearInterval(liveTimer);
+    liveTimer = null;
+  }
+});

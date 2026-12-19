@@ -51,6 +51,7 @@ export function connectGame(gameId, { onMessage, onStatus }) {
       }, PING_INTERVAL);
     };
     ws.onmessage = (event) => {
+      if (closed) return;
       let data = null;
       try {
         data = JSON.parse(event.data);

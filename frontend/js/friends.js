@@ -90,6 +90,7 @@ let pageLoading = false;
 let initialLoadError = false;
 let searchTimer = null;
 let searchSeq = 0;
+let socialSeq = 0;
 const busyActions = new Set();
 let socialPollTimer = null;
 let socialInFlight = false;
@@ -122,6 +123,7 @@ function switchTab(tabId) {
 }
 
 async function loadSocialData() {
+  const seq = ++socialSeq;
   pageLoading = true;
   renderLoading();
   try {
@@ -129,29 +131,35 @@ async function loadSocialData() {
       api('GET', '/friends'),
       api('GET', '/friends/requests'),
     ]);
+    if (seq !== socialSeq) return;
     friendsList = (friendsRes && friendsRes.items) || [];
     incomingList = (requestsRes && requestsRes.incoming) || [];
     outgoingList = (requestsRes && requestsRes.outgoing) || [];
     initialLoadError = false;
     updateTabLabels();
   } catch (err) {
+    if (seq !== socialSeq) return;
     initialLoadError = true;
     toast((err && err.message) || 'Ошибка загрузки друзей', 'error');
   } finally {
-    pageLoading = false;
-    renderContent();
+    if (seq === socialSeq) {
+      pageLoading = false;
+      renderContent();
+    }
   }
 }
 
 async function refreshSocialDataQuietly() {
   if (socialInFlight || pageLoading) return;
   if (document.visibilityState !== 'visible') return;
+  const seq = ++socialSeq;
   socialInFlight = true;
   try {
     const [friendsRes, requestsRes] = await Promise.all([
       api('GET', '/friends', undefined, { redirectOn401: false }),
       api('GET', '/friends/requests', undefined, { redirectOn401: false }),
     ]);
+    if (seq !== socialSeq) return;
     friendsList = (friendsRes && friendsRes.items) || [];
     incomingList = (requestsRes && requestsRes.incoming) || [];
     outgoingList = (requestsRes && requestsRes.outgoing) || [];
@@ -514,7 +522,7 @@ async function sendRequest(login) {
       await api('POST', '/friends/requests', { login });
       toast(`Заявка пользователю ${login} отправлена`, 'success');
       await loadSocialData();
-      if (searchInput.value.trim().length >= 2) {
+      if (currentTab === TAB_SEARCH && searchInput.value.trim().length >= 2) {
         performSearch(searchInput.value.trim());
       }
     } catch (err) {

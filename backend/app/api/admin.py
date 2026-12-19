@@ -242,7 +242,9 @@ async def list_rolls(
         query = query.where(Roll.kind == kind)
     if before_id is not None:
         query = query.where(Roll.id < before_id)
-    rows = list((await db.scalars(query.limit(limit))).all())
+    rows = list((await db.scalars(query.limit(limit + 1))).all())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
     items = [
         RollOut(
             id=row.id,
@@ -259,7 +261,7 @@ async def list_rolls(
     ]
     return {
         "items": items,
-        "next_cursor": rows[-1].id if len(rows) == limit else None,
+        "next_cursor": rows[-1].id if has_more and rows else None,
     }
 
 
@@ -307,7 +309,9 @@ async def list_market(
         query = query.where(MarketListing.seller_id == seller_id)
     if before_id is not None:
         query = query.where(MarketListing.id < before_id)
-    rows = list((await db.scalars(query.limit(limit))).all())
+    rows = list((await db.scalars(query.limit(limit + 1))).all())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
     return {
         "items": [
             AdminListingOut(
@@ -325,7 +329,7 @@ async def list_market(
             ).model_dump(mode="json")
             for row in rows
         ],
-        "next_cursor": rows[-1].id if len(rows) == limit else None,
+        "next_cursor": rows[-1].id if has_more and rows else None,
     }
 
 
@@ -358,9 +362,11 @@ async def list_audit(
         query = query.where(AdminAudit.id < before_id)
     rows = list(
         (
-            await db.execute(query.order_by(AdminAudit.id.desc()).limit(limit))
+            await db.execute(query.order_by(AdminAudit.id.desc()).limit(limit + 1))
         ).all()
     )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
     items = [
         AuditOut(
             id=audit.id,
@@ -375,5 +381,5 @@ async def list_audit(
     ]
     return {
         "items": items,
-        "next_cursor": rows[-1][0].id if len(rows) == limit else None,
+        "next_cursor": rows[-1][0].id if has_more and rows else None,
     }

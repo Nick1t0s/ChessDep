@@ -4,7 +4,9 @@
 
 .board-box {
   position: relative;
-  width: min(100vw - 32px, 100vh - 140px, 720px);
+  width: min(100%, 100vw - 32px, 100vh - 140px, 720px);
+  max-width: 100%;
+  container-type: inline-size;
 }
 
 .board-zone {
@@ -49,7 +51,7 @@
   place-items: center;
   border: none;
   background: var(--dark, #262e4d);
-  font-size: calc(min(100vw - 32px, 84vh - 140px, 720px) / 13);
+  font-size: calc(100cqi / 13);
   line-height: 1;
   padding: 0;
   cursor: default;
@@ -128,7 +130,6 @@
   text-shadow: 0 0 2px #000, 0 0 1px #000;
 }
 
-.sq[target] { outline: none; }
 .sq:focus-visible { box-shadow: inset 0 0 0 3px rgba(255, 255, 255, .5); }
 
 /* Подсветки статусов */
@@ -198,8 +199,8 @@
 
 .drag-ghost .piece-img {
   display: block;
-  width: 1em;
-  height: 1em;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   pointer-events: none;
   user-select: none;
@@ -321,5 +322,4 @@
 
 @media (max-width: 899px) {
   .board-box { width: min(100%, 100dvh - 24px); }
-  .sq { font-size: calc(min(100vw - 32px, 100dvh - 24px, 720px) / 13); }
 }

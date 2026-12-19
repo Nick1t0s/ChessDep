@@ -31,7 +31,7 @@ def _float_validator(gt: float | None, ge: float | None, le: float) -> Callable[
 
 
 _TIME_CONTROL_LIST = Annotated[
-    list[Annotated[str, StringConstraints(pattern=r"^\d{1,3}\+\d{1,3}$")]],
+    list[Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,2}\+(?:0|[1-9][0-9]{0,2})$")]],
     Field(min_length=1, max_length=10),
 ]
 

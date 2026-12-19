@@ -15,8 +15,13 @@ from app.redis import redis_client
 from app.schemas.social import DEFAULT_NOTIFICATION_SETTINGS
 
 
+_MAX_SOCIAL_LOCK_USER_ID = 9_223_372_036_854_765_808  # INT64_MAX - 10_000
+
+
 async def lock_social_user(db: AsyncSession, user_id: int) -> None:
     """Advisory-лок для социальных операций/инвайтов (отдельное пространство ключей от lock_user_lifecycle)."""
+    if user_id < 1 or user_id > _MAX_SOCIAL_LOCK_USER_ID:
+        raise _USER_NOT_FOUND
     await db.execute(select(func.pg_advisory_xact_lock(cast(-(user_id + 10_000), BigInteger))))
 
 _CONTACT_BLOCKED = AppError(403, "CONTACT_BLOCKED", "Пользователь заблокирован")

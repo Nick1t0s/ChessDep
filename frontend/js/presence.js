@@ -9,8 +9,10 @@ export async function sendPresenceHeartbeat() {
   inFlight = true;
   try {
     await api('POST', '/me/presence', {}, { redirectOn401: false });
-  } catch {
-    // Фоновый пульс тихо пропускает сетевые ошибки
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 403)) {
+      stopPresenceHeartbeat();
+    }
   } finally {
     inFlight = false;
   }

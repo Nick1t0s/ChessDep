@@ -23,7 +23,8 @@ from app.db import get_db
 from app.models import User
 from app.redis import redis_client
 from app.schemas.auth import LoginIn, MeOut, RegisterIn
-from app.services.economy import apply_delta, lock_user
+from app.services import matchmaking
+from app.services.economy import apply_delta, lock_user, lock_user_lifecycle
 from app.services.items import grant_base_items
 from app.services.settings import get_setting
 
@@ -109,5 +110,8 @@ async def logout(request: Request, response: Response, db: DbDep) -> None:
     if token:
         resolved = await resolve_session(db, token)
         if resolved is not None:
-            await revoke_session(db, resolved[0].id)
+            session_obj, user = resolved
+            await lock_user_lifecycle(db, user.id)
+            await revoke_session(db, session_obj.id)
+            await matchmaking.dequeue(user)
     clear_session_cookie(response)

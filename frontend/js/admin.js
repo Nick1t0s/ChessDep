@@ -52,7 +52,10 @@ if (me && me.role !== 'admin') {
       if (seq !== tabSeq) return;
       await mod[tab.fn](sub);
     } catch (e) {
-      if (seq === tabSeq) toast(e.message, 'error');
+      if (seq === tabSeq) {
+        current = null;
+        toast(e.message, 'error');
+      }
     }
   }
 

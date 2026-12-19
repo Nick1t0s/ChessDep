@@ -84,10 +84,9 @@ async function initDetail(id) {
 async function buyDetail(id, btn) {
   btn.disabled = true;
   try {
-    await api('POST', '/cases/' + id + '/buy');
+    const res = await api('POST', '/cases/' + id + '/buy');
     toast('Кейс в инвентаре', 'success');
-    const fresh = await api('GET', '/me');
-    setBalance(fresh.balance);
+    if (res && typeof res.balance === 'number') setBalance(res.balance);
     await initDetail(id);
   } catch (e) {
     toast(e.message, 'error');

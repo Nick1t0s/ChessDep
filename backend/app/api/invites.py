@@ -77,6 +77,10 @@ async def send_invite(
     if user.id == body.friend_id:
         raise AppError(400, "CANNOT_INVITE_SELF", "Нельзя пригласить себя")
     now = clock.now()
+    # Предварительная проверка до advisory-лока: не утекаем чужие коды и не берём лок на несуществующий friend_id
+    peek_creator_id = await db.scalar(select(Invite.creator_id).where(Invite.code == code))
+    if peek_creator_id is None or peek_creator_id != user.id:
+        raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
     # Сериализация с block_user / update_social_settings до Invite FOR UPDATE
     for uid in sorted((user.id, body.friend_id)):
         await lock_social_user(db, uid)
@@ -159,6 +163,7 @@ async def accept_invite(code: str, user: UserDep, db: DbDep) -> dict:
 async def cancel_invite(code: str, user: UserDep, db: DbDep) -> None:
     if "\x00" in code:
         raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
+    await lock_social_user(db, user.id)
     invite = await db.scalar(
         select(Invite)
         .where(Invite.code == code)
@@ -169,6 +174,10 @@ async def cancel_invite(code: str, user: UserDep, db: DbDep) -> None:
         raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
     if invite.game_id is not None:
         raise AppError(400, "INVITE_EXPIRED", "Инвайт недействителен")
+    # Сначала удаляем инвайт и сбрасываем flush, чтобы ON DELETE CASCADE заблокировал
+    # InviteDelivery ДО блокировки Notification (единый порядок блокировок с block_user).
+    await db.delete(invite)
+    await db.flush()
     await db.execute(
         update(Notification)
         .where(Notification.kind == "match_invite", Notification.read.is_(False))
@@ -181,4 +190,3 @@ async def cancel_invite(code: str, user: UserDep, db: DbDep) -> None:
         )
         .values(read=True)
     )
-    await db.delete(invite)

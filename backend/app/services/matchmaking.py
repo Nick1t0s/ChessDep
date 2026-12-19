@@ -2,13 +2,14 @@ import logging
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.sessions import verify_session_active
 from app.db import SessionLocal, run_after_commit
 from app.models import ActivePlayer, Game, User
+from app.models.social import UserBlock
 from app.redis import redis_client
 from app.services.economy import lock_user_lifecycle
 from app.services.games import create_game
@@ -455,6 +456,38 @@ async def _banned_ids(user_ids: list[int]) -> set[int]:
     return set(rows)
 
 
+async def _blocked_ids_for_db(db: AsyncSession, user_id: int) -> set[int]:
+    blocked = set(
+        (
+            await db.scalars(
+                select(UserBlock.blocked_id).where(UserBlock.blocker_id == user_id)
+            )
+        ).all()
+    )
+    blocked.update(
+        (
+            await db.scalars(
+                select(UserBlock.blocker_id).where(UserBlock.blocked_id == user_id)
+            )
+        ).all()
+    )
+    return blocked
+
+
+async def _is_blocked_pair(db: AsyncSession, a_id: int, b_id: int) -> bool:
+    row = await db.scalar(
+        select(UserBlock.id)
+        .where(
+            or_(
+                and_(UserBlock.blocker_id == a_id, UserBlock.blocked_id == b_id),
+                and_(UserBlock.blocker_id == b_id, UserBlock.blocked_id == a_id),
+            )
+        )
+        .limit(1)
+    )
+    return row is not None
+
+
 async def _is_ticket_live(
     user_id: int, tc: str, mode: str, expected_ticket: object = _UNSET
 ) -> bool:
@@ -535,6 +568,10 @@ async def _match_pair(
                     if a_live:
                         await _requeue_front(queue_key, a, queue_val, a_ticket)
                     return True
+                if await _is_blocked_pair(db, int(a), int(b)):
+                    await _requeue_front(queue_key, b, queue_val, b_ticket)
+                    await _requeue_front(queue_key, a, queue_val, a_ticket)
+                    return True
                 await create_game(db, int(a), int(b), tc, now, mode=mode)
             await run_after_commit(db)
     except Exception as exc:
@@ -592,30 +629,53 @@ async def tick(now: datetime) -> None:
             queue_key = _queue_key(tc, mode)
             queue_val = _make_user_queue_val(tc, mode)
             max_iters = max(1, await redis_client.llen(queue_key))
-            for _ in range(max_iters):
-                if await redis_client.llen(queue_key) < 2:
-                    break
-                popped_a = await _pop_live_ticket(queue_key, tc, mode)
-                if popped_a is None:
-                    break
-                a, a_ticket = popped_a
-                popped_b = await _pop_live_ticket(
-                    queue_key, tc, mode, exclude=a, exclude_ticket=a_ticket
-                )
-                if popped_b is None:
-                    if await _requeue_front(queue_key, a, queue_val, a_ticket):
+            unmatched: list[tuple[str, str | None]] = []
+            try:
+                for _ in range(max_iters):
+                    if await redis_client.llen(queue_key) < 2:
                         break
-                    continue
-                b, b_ticket = popped_b
-                matched_ok = await _match_pair(
-                    a,
-                    b,
-                    tc,
-                    now,
-                    queue_key,
-                    mode=mode,
-                    a_ticket=a_ticket,
-                    b_ticket=b_ticket,
-                )
-                if not matched_ok:
-                    break
+                    popped_a = await _pop_live_ticket(queue_key, tc, mode)
+                    if popped_a is None:
+                        break
+                    a, a_ticket = popped_a
+                    async with SessionLocal() as db:
+                        blocked_for_a = await _blocked_ids_for_db(db, int(a))
+                    skipped: list[tuple[str, str | None]] = []
+                    popped_b: tuple[str, str | None] | None = None
+                    try:
+                        while True:
+                            cand = await _pop_live_ticket(
+                                queue_key, tc, mode, exclude=a, exclude_ticket=a_ticket
+                            )
+                            if cand is None:
+                                break
+                            cand_id, cand_ticket = cand
+                            if int(cand_id) in blocked_for_a:
+                                skipped.append((cand_id, cand_ticket))
+                                continue
+                            popped_b = (cand_id, cand_ticket)
+                            break
+                    finally:
+                        for sk_id, sk_ticket in reversed(skipped):
+                            await _requeue_front(queue_key, sk_id, queue_val, sk_ticket)
+                    if popped_b is None:
+                        unmatched.append((a, a_ticket))
+                        if await redis_client.llen(queue_key) < 2:
+                            break
+                        continue
+                    b, b_ticket = popped_b
+                    matched_ok = await _match_pair(
+                        a,
+                        b,
+                        tc,
+                        now,
+                        queue_key,
+                        mode=mode,
+                        a_ticket=a_ticket,
+                        b_ticket=b_ticket,
+                    )
+                    if not matched_ok:
+                        break
+            finally:
+                for um_id, um_ticket in reversed(unmatched):
+                    await _requeue_front(queue_key, um_id, queue_val, um_ticket)

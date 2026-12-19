@@ -124,6 +124,7 @@ let searchSeq = 0;
 let pollInFlight = false;
 
 let friendPoll = null;
+let friendPollInFlight = false;
 let inviteCountdown = null;
 let activeInviteCode = null;
 let activeInviteMode = 'dep';
@@ -171,11 +172,11 @@ if (activeGame?.game_id) {
 // ---------- 2. играть онлайн ----------
 function stopSearch(pollCancelToast) {
   searchSeq += 1;
-  if (searchTimer === null) return;
-  clearInterval(searchTimer);
-  searchTimer = null;
+  if (searchTimer !== null) {
+    clearInterval(searchTimer);
+    searchTimer = null;
+  }
   searchBox.hidden = true;
-  window.removeEventListener('pagehide', leaveQueue);
   updateLobbyControlsState();
   if (pollCancelToast) toast('Поиск отменён', 'info');
 }
@@ -217,6 +218,7 @@ function enterSearch(tc, mode = null) {
       const status = await api('GET', '/matchmaking/status');
       if (mySeq !== searchSeq || searchTimer === null) return;
       if (status.status === 'matched' && status.game_id) {
+        stopSearch(false);
         location.href = '/game.html?id=' + encodeURIComponent(status.game_id);
       } else if (status.status === 'idle') {
         stopSearch(true);
@@ -246,9 +248,17 @@ cancelSearch.addEventListener('click', async () => {
   updateLobbyControlsState();
   try {
     await api('DELETE', '/matchmaking/queue');
+    try {
+      const active = await api('GET', '/me/active-game');
+      if (active?.game_id) {
+        stopSearch(false);
+        location.href = '/game.html?id=' + encodeURIComponent(active.game_id);
+        return;
+      }
+    } catch {
+      /* сетевая ошибка не должна ломать отмену */
+    }
     stopSearch(false);
-    searchBox.hidden = true;
-    window.removeEventListener('pagehide', leaveQueue);
     toast('Поиск отменён', 'info');
   } catch (e) {
     toast(e.message || 'Ошибка отмены поиска', 'error');
@@ -260,9 +270,12 @@ cancelSearch.addEventListener('click', async () => {
   }
 });
 
-window.addEventListener('pagehide', () => {
+function onPageHide() {
   if (searching()) leaveQueue();
-});
+  stopFriendTimers();
+}
+
+window.addEventListener('pagehide', onPageHide);
 
 function initOnlineControls(config) {
   for (const tc of config.time_controls ?? []) {
@@ -308,7 +321,12 @@ function initFriendControls(config) {
         const invite = await api('POST', '/invites', { time_control: tc, mode: chosenMode });
         renderFriendInvite(invite);
       } catch (e) {
-        showError(e);
+        if (e.code === 'ALREADY_IN_GAME') {
+          const active = await api('GET', '/me/active-game');
+          if (active?.game_id) location.href = '/game.html?id=' + encodeURIComponent(active.game_id);
+        } else {
+          showError(e);
+        }
       } finally {
         isCreatingInvite = false;
         updateLobbyControlsState();
@@ -352,6 +370,7 @@ function stopFriendTimers() {
     clearInterval(friendPoll);
     friendPoll = null;
   }
+  friendPollInFlight = false;
   if (inviteCountdown !== null) {
     clearInterval(inviteCountdown);
     inviteCountdown = null;
@@ -430,7 +449,8 @@ function renderFriendInvite(invite) {
   });
 
   friendPoll = setInterval(async () => {
-    if (activeInviteCode !== currentCode) return;
+    if (activeInviteCode !== currentCode || friendPollInFlight || document.visibilityState !== 'visible') return;
+    friendPollInFlight = true;
     try {
       const active = await api('GET', '/me/active-game');
       if (activeInviteCode !== currentCode) return;
@@ -440,6 +460,8 @@ function renderFriendInvite(invite) {
       }
     } catch {
       /* продолжаем поллинг */
+    } finally {
+      friendPollInFlight = false;
     }
   }, 2000);
 

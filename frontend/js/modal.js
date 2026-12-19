@@ -6,6 +6,8 @@ function ensure() {
   if (overlay !== null) return;
   overlay = document.createElement('div');
   overlay.className = 'overlay';
+  overlay.inert = true;
+  overlay.setAttribute('aria-hidden', 'true');
   modal = document.createElement('div');
   modal.className = 'modal';
   overlay.appendChild(modal);
@@ -95,17 +97,27 @@ export function openModal({ title, titleAnim = 'pop', body, actions, dismissible
     modal.appendChild(xBtn);
   }
 
+  overlay.inert = false;
+  overlay.setAttribute('aria-hidden', 'false');
   overlay.classList.add('open');
   const first = modal.querySelector('button');
   if (first) first.focus();
-  return close;
+  return () => {
+    if (active === session) close();
+  };
 }
 
 export function close() {
   if (overlay === null) return;
   const prev = active;
+  if (document.activeElement && overlay.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
   overlay.classList.remove('open');
+  overlay.inert = true;
+  overlay.setAttribute('aria-hidden', 'true');
   active = null;
+  if (modal !== null) modal.replaceChildren();
   if (prev && !prev.settled && prev.onDismiss) prev.onDismiss();
 }
 

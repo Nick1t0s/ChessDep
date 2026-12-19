@@ -14,7 +14,7 @@ def parse_time_control(tc: str) -> tuple[int, int]:
     if len(parts) != 2:
         raise ValueError(f"invalid time control: {tc!r}")
     for part in parts:
-        if not part.isdigit():
+        if not (part.isascii() and part.isdigit()):
             raise ValueError(f"invalid time control: {tc!r}")
     return int(parts[0]) * 60_000, int(parts[1]) * 1000
 

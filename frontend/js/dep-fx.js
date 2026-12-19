@@ -26,7 +26,7 @@ function transitionDone(el, fallbackMs) {
   });
 }
 
-export async function playDep(boardApi, event, { mine }) {
+export async function playDep(boardApi, event, { mine, shouldApply = () => true } = {}) {
   const board = boardApi?.element;
   if (!board) return;
 
@@ -56,8 +56,14 @@ export async function playDep(boardApi, event, { mine }) {
   cursor.style.setProperty('transition', 'left ' + CURSOR_MS + 'ms cubic-bezier(.15,.85,.25,1)');
   cursor.style.setProperty('left', String(event.roll_value * 100) + '%');
   await transitionDone(cursor, CURSOR_FALLBACK_MS);
+  if (!shouldApply()) {
+    overlay.remove();
+    return;
+  }
   playSound(event.success ? 'dep-success' : 'dep-fail');
 
+  let burnTimer = null;
+  let ring = null;
   if (sqEl && event.square) {
     const side = sqEl.classList.contains('side-white') ? 'white' : 'black';
     let glyphEl = null;
@@ -67,7 +73,6 @@ export async function playDep(boardApi, event, { mine }) {
         break;
       }
     }
-    let ring = null;
     if (glyphEl !== null) glyphEl.classList.remove('newpop', 'crack', 'burn-out');
     if (event.success && glyphEl !== null) {
       const fresh = boardApi.pieceElement(event.to, side);
@@ -77,13 +82,21 @@ export async function playDep(boardApi, event, { mine }) {
       sqEl.appendChild(ring);
     } else if (!event.success && glyphEl !== null) {
       glyphEl.classList.add('crack');
-      setTimeout(() => {
-        glyphEl.classList.add('burn-out');
+      burnTimer = setTimeout(() => {
+        burnTimer = null;
+        if (shouldApply()) glyphEl.classList.add('burn-out');
       }, 500);
     }
   }
   await new Promise((resolve) => setTimeout(resolve, FX_MS));
 
+  if (burnTimer !== null && !shouldApply()) {
+    clearTimeout(burnTimer);
+    burnTimer = null;
+  }
+  if (ring && ring.parentNode) {
+    ring.remove();
+  }
   if (sqEl) {
     const staleRing = sqEl.querySelector('.dep-ring');
     if (staleRing) staleRing.remove();

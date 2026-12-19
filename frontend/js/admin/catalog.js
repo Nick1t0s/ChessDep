@@ -21,7 +21,8 @@ function field(labelText, input) {
 
 // Поле PNG скина: файл сразу грузится на сервер, picker.image — id картинки или null.
 function imagePicker(kind, initialImage) {
-  const picker = { image: initialImage, el: null };
+  let uploadSeq = 0;
+  const picker = { image: initialImage, uploading: false, el: null };
   const preview = h('span', { class: 'admin-skin-preview' });
   const input = h('input', { type: 'file' });
   input.accept = 'image/png';
@@ -32,18 +33,32 @@ function imagePicker(kind, initialImage) {
   input.addEventListener('change', async () => {
     const file = input.files?.[0];
     if (!file) return;
+    const seq = ++uploadSeq;
+    picker.uploading = true;
     try {
       const res = await apiUpload('/admin/skin-images?kind=' + kind, file);
+      if (seq !== uploadSeq) return;
       picker.image = res.image;
       showPreview();
     } catch (err) {
+      if (seq !== uploadSeq) return;
       input.value = '';
       toast(err.message, 'error');
+    } finally {
+      if (seq === uploadSeq) picker.uploading = false;
     }
   });
   showPreview();
   picker.el = h('div', { class: 'admin-skin-picker' }, input, preview);
   return picker;
+}
+
+function anyUploading(picker, extPickers) {
+  if (picker.uploading) return true;
+  for (const ext of EXTERIORS) {
+    if (extPickers[ext].uploading) return true;
+  }
+  return false;
 }
 
 // Пять обязательных картинок качеств; initial — asset.exteriors или null.
@@ -350,6 +365,10 @@ function createCollectionForm(root, d) {
     if (submitBtn.disabled) return;
     const pieces = [];
     for (const row of rows) {
+      if (anyUploading(row.picker, row.extPickers)) {
+        toast('Дождитесь завершения загрузки изображений', 'error');
+        return;
+      }
       const value = Number(row.valIn.value);
       if (!Number.isInteger(value) || value < 1 || buildAsset(row.picker, row.extPickers) === null) {
         toast('Строка «' + SLOT_RU[row.slot] + '»: проверьте ценность и загрузите все картинки', 'error');
@@ -518,6 +537,10 @@ function createBoardForm(root, d) {
       toast('Ценность должна быть целым числом ≥ 1', 'error');
       return;
     }
+    if (anyUploading(picker, extPickers)) {
+      toast('Дождитесь завершения загрузки изображений', 'error');
+      return;
+    }
     const asset = buildAsset(picker, extPickers);
     if (asset === null) {
       toast('Загрузите основную картинку и картинки всех качеств', 'error');
@@ -610,6 +633,10 @@ function openEditModal(root, d, def) {
           }
           if (!Number.isInteger(value) || value < 1) {
             toast('Ценность должна быть целым числом ≥ 1', 'error');
+            return false;
+          }
+          if (anyUploading(picker, extPickers)) {
+            toast('Дождитесь завершения загрузки изображений', 'error');
             return false;
           }
           const asset = buildAsset(picker, extPickers);

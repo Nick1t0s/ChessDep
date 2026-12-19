@@ -6,6 +6,9 @@ import { createNotificationActions } from './notification-actions.js';
 
 let pollTimer = null;
 let inFlight = false;
+let pendingRepoll = false;
+let pollSeq = 0;
+let pollingActive = false;
 let baselineInitialized = false;
 const seenIds = new Set();
 let latestItems = [];
@@ -105,13 +108,20 @@ export function setupNotificationCenter() {
 }
 
 function onExternalSync(ev) {
+  ++pollSeq;
   if (typeof ev?.detail?.count === 'number') {
     updateBadge(ev.detail.count);
     if (ev.detail.count === 0) {
       for (const item of latestItems) item.read = true;
+    } else if (ev.detail.itemId !== undefined && ev.detail.read === true) {
+      const found = latestItems.find((it) => it.id === ev.detail.itemId);
+      if (found) found.read = true;
     }
     if (popoverEl && !popoverEl.hasAttribute('hidden')) {
       renderPopoverList();
+    }
+    if (ev.detail.action_state !== undefined || ev.detail.allowed_actions !== undefined) {
+      pollNotifications();
     }
   } else {
     pollNotifications();
@@ -236,6 +246,7 @@ export function renderPopoverList() {
     // Action controls (accept/decline/status)
     const actionControls = createNotificationActions(item, {
       onUpdate: (_res, _item, meta) => {
+        ++pollSeq;
         if (meta?.wasUnread) updateBadge(Math.max(0, currentUnreadCount - 1));
         renderPopoverList();
       },
@@ -268,6 +279,7 @@ export function renderPopoverList() {
         activating = true;
         try {
           await api('POST', `/notifications/${item.id}/read`);
+          ++pollSeq;
           item.read = true;
           updateBadge(Math.max(0, currentUnreadCount - 1));
           itemEl.classList.remove('unread');
@@ -311,6 +323,7 @@ async function onMarkAllRead() {
 
   try {
     await api('POST', '/notifications/read-all');
+    ++pollSeq;
     for (const item of latestItems) {
       item.read = true;
     }
@@ -331,13 +344,17 @@ async function onMarkAllRead() {
 }
 
 export async function pollNotifications() {
-  if (inFlight) return;
   if (document.visibilityState !== 'visible') return;
+  if (inFlight) {
+    pendingRepoll = true;
+    return;
+  }
 
+  const seq = ++pollSeq;
   inFlight = true;
   try {
     const res = await api('GET', '/notifications?limit=10', undefined, { redirectOn401: false });
-    if (!res) return;
+    if (!res || seq !== pollSeq) return;
 
     lastFetchError = false;
     const items = res.items || [];
@@ -359,6 +376,7 @@ export async function pollNotifications() {
         }
       }
       let hasMarketSale = false;
+      let hasGift = false;
       for (let i = incomingNew.length - 1; i >= 0; i--) {
         const n = incomingNew[i];
         const msg = n.title && n.body ? `${n.title}: ${n.body}` : n.title || n.body || 'Новое уведомление';
@@ -370,10 +388,15 @@ export async function pollNotifications() {
           } catch {
             /* ignore audio issues */
           }
+        } else if (n.kind === 'gift') {
+          hasGift = true;
         }
       }
       if (hasMarketSale) {
         window.dispatchEvent(new CustomEvent('chessdep:market-sale'));
+      }
+      if (hasGift) {
+        window.dispatchEvent(new CustomEvent('chessdep:gift-received'));
       }
     }
 
@@ -386,6 +409,7 @@ export async function pollNotifications() {
       renderPopoverList();
     }
   } catch (err) {
+    if (seq !== pollSeq) return;
     if (err && err.status === 401) {
       stopPolling();
     } else {
@@ -396,11 +420,16 @@ export async function pollNotifications() {
     }
   } finally {
     inFlight = false;
+    if (pendingRepoll && pollingActive && document.visibilityState === 'visible') {
+      pendingRepoll = false;
+      pollNotifications();
+    }
   }
 }
 
 export function startPolling() {
   if (pollTimer !== null) return;
+  pollingActive = true;
 
   pollNotifications();
 
@@ -437,6 +466,9 @@ function onVisibilityChange() {
 }
 
 export function stopPolling() {
+  pollingActive = false;
+  pendingRepoll = false;
+  ++pollSeq;
   if (pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;

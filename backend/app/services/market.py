@@ -16,6 +16,7 @@ from app.models import (
     MarketListing,
     User,
 )
+from app.models.social import Notification
 from app.schemas.market import (
     CaseMarketOut,
     DefMarketOut,
@@ -487,6 +488,17 @@ async def take_unseen_sales(db: AsyncSession, user: User) -> list[dict]:
     )
     if not ids:
         return []
+    str_ids = [str(lid) for lid in ids]
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.user_id == user.id,
+            Notification.kind == "market_sale",
+            Notification.read.is_(False),
+            Notification.data["listing_id"].astext.in_(str_ids),
+        )
+        .values(read=True)
+    )
     buyer = aliased(User)
     rows = await db.execute(
         select(MarketListing, ItemDef.name, Case.name, buyer.login)
