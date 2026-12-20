@@ -3,6 +3,18 @@ import { h, clear } from './dom.js';
 import { toast } from './toast.js';
 import { playSound } from './sound.js';
 import { createNotificationActions } from './notification-actions.js';
+import {
+  applyLocalOverrides,
+  commitNotificationRead,
+  commitNotificationReadAll,
+  getMutationRev,
+  getUnreadCount,
+  isNotificationBusy,
+  mergeServerItem,
+  registerNotificationItem,
+  setNotificationBusy,
+  syncUnreadFromServer,
+} from './notification-state.js';
 
 let pollTimer = null;
 let inFlight = false;
@@ -101,6 +113,7 @@ export function setupNotificationCenter() {
   document.addEventListener('click', onDocumentClick);
   document.addEventListener('keydown', onDocumentKeydown);
   window.addEventListener('chessdep:notifications-updated', onExternalSync);
+  window.addEventListener('chessdep:notifications-busy', onExternalBusy);
 
   startPolling();
 
@@ -118,12 +131,25 @@ function applyItemPatch(list, detail) {
   return true;
 }
 
+function onExternalBusy(ev) {
+  const { itemId, busy } = ev?.detail || {};
+  if (itemId === undefined || !popoverEl) return;
+  const btns = popoverEl.querySelectorAll(
+    `.notif-actions[data-notif-id="${CSS.escape(String(itemId))}"] button`
+  );
+  for (const b of btns) b.disabled = Boolean(busy);
+}
+
 function onExternalSync(ev) {
   ++pollSeq;
   const detail = ev?.detail || {};
   const hasActionPatch = detail.action_state !== undefined || Array.isArray(detail.allowed_actions);
   if (typeof detail.count === 'number') {
-    updateBadge(detail.count);
+    if (detail.rev === undefined || detail.rev >= getMutationRev()) {
+      updateBadge(detail.count);
+    } else {
+      updateBadge(getUnreadCount());
+    }
     if (detail.readAll === true || detail.count === 0) {
       for (const item of latestItems) item.read = true;
     }
@@ -261,7 +287,6 @@ export function renderPopoverList() {
 
     // Action controls (accept/decline/status)
     const actionControls = createNotificationActions(item, {
-      getUnreadCount: () => currentUnreadCount,
       onUpdate: () => {
         ++pollSeq;
       },
@@ -270,14 +295,13 @@ export function renderPopoverList() {
 
     const itemEl = h(
       'div',
-      { class: rowClasses.join(' '), role: 'button', tabindex: '0' },
+      { class: rowClasses.join(' '), role: 'button', tabindex: '0', 'data-notif-id': String(item.id) },
       h('span', { class: 'notif-kind-icon', 'aria-hidden': 'true' }, icon),
       contentBox,
     );
 
-    let activating = false;
     const onActivate = async (e) => {
-      if (activating) return;
+      if (isNotificationBusy(item.id)) return;
       if (e && e.target && e.target.closest('.notif-actions')) {
         return;
       }
@@ -291,24 +315,24 @@ export function renderPopoverList() {
       }
 
       if (!item.read) {
-        activating = true;
+        registerNotificationItem(item);
+        setNotificationBusy(item.id, 'read', true);
         try {
           await api('POST', `/notifications/${item.id}/read`);
           ++pollSeq;
+          const detail = commitNotificationRead(item);
           item.read = true;
-          updateBadge(Math.max(0, currentUnreadCount - 1));
+          updateBadge(detail.count);
           itemEl.classList.remove('unread');
           window.dispatchEvent(
-            new CustomEvent('chessdep:notifications-updated', {
-              detail: { count: currentUnreadCount, itemId: item.id, read: true },
-            }),
+            new CustomEvent('chessdep:notifications-updated', { detail }),
           );
         } catch (err) {
           toast((err && err.message) || 'Не удалось отметить уведомление', 'error');
-          activating = false;
           return;
+        } finally {
+          setNotificationBusy(item.id, 'read', false);
         }
-        activating = false;
       }
       const deadInvite = item.kind === 'match_invite'
         && !gameId
@@ -339,6 +363,7 @@ async function onMarkAllRead() {
   try {
     await api('POST', '/notifications/read-all');
     ++pollSeq;
+    const detail = commitNotificationReadAll(latestItems.map((it) => it.id));
     for (const item of latestItems) {
       item.read = true;
     }
@@ -346,7 +371,7 @@ async function onMarkAllRead() {
     renderPopoverList();
     toast('Все уведомления прочитаны', 'success');
     window.dispatchEvent(
-      new CustomEvent('chessdep:notifications-updated', { detail: { count: 0, readAll: true } }),
+      new CustomEvent('chessdep:notifications-updated', { detail }),
     );
   } catch (err) {
     toast((err && err.message) || 'Не удалось прочитать уведомления', 'error');
@@ -366,14 +391,17 @@ export async function pollNotifications() {
   }
 
   const seq = ++pollSeq;
+  const startRev = getMutationRev();
   inFlight = true;
   try {
     const res = await api('GET', '/notifications?limit=10', undefined, { redirectOn401: false });
-    if (!res || seq !== pollSeq) return;
+    if (!res || seq !== pollSeq || startRev !== getMutationRev()) return;
 
     lastFetchError = false;
-    const items = res.items || [];
+    const rawItems = res.items || [];
+    const items = rawItems.map((it) => mergeServerItem(it, startRev));
     const count = typeof res.unread_count === 'number' ? res.unread_count : items.filter((x) => !x.read).length;
+    syncUnreadFromServer(count, startRev);
 
     if (!baselineInitialized) {
       for (const it of items) {
@@ -416,9 +444,9 @@ export async function pollNotifications() {
     }
 
     latestItems = items;
-    updateBadge(count);
+    updateBadge(getUnreadCount());
     window.dispatchEvent(new CustomEvent('chessdep:notifications-polled', {
-      detail: { items, count },
+      detail: { items: items.map((it) => applyLocalOverrides(it)), count: getUnreadCount(), rev: getMutationRev() },
     }));
     if (popoverEl && !popoverEl.hasAttribute('hidden')) {
       renderPopoverList();
@@ -464,6 +492,7 @@ window.addEventListener('pageshow', (e) => {
   if (e && e.persisted && bellBtn) {
     startPolling();
     window.addEventListener('chessdep:notifications-updated', onExternalSync);
+    window.addEventListener('chessdep:notifications-busy', onExternalBusy);
     pollNotifications();
   }
 });
@@ -492,6 +521,7 @@ export function stopPolling() {
   document.removeEventListener('visibilitychange', onVisibilityChange);
   window.removeEventListener('pagehide', stopPolling);
   window.removeEventListener('chessdep:notifications-updated', onExternalSync);
+  window.removeEventListener('chessdep:notifications-busy', onExternalBusy);
 }
 
 function formatDate(iso) {

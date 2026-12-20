@@ -3,6 +3,18 @@ import { h, clear } from './dom.js';
 import { initLayout } from './layout.js';
 import { toast } from './toast.js';
 import { createNotificationActions } from './notification-actions.js';
+import {
+  applyLocalOverrides,
+  commitNotificationRead,
+  commitNotificationReadAll,
+  getMutationRev,
+  getUnreadCount,
+  isNotificationBusy,
+  mergeServerItem,
+  registerNotificationItem,
+  setNotificationBusy,
+  syncUnreadFromServer,
+} from './notification-state.js';
 
 await initLayout({ auth: 'required', active: '' });
 
@@ -66,7 +78,6 @@ let nextCursor = null;
 let unreadCount = 0;
 let loading = false;
 let markingAll = false;
-const busyIds = new Set();
 
 const KIND_INFO = {
   friend_request: { icon: '👤', label: 'Заявка в друзья' },
@@ -95,19 +106,28 @@ async function loadInitial() {
   items = [];
   nextCursor = null;
 
+  const startRev = getMutationRev();
   try {
     const res = await api('GET', '/notifications?limit=20');
-    items = (res && res.items) || [];
+    const rawItems = (res && res.items) || [];
+    items = rawItems.map((it) => mergeServerItem(it, startRev));
     nextCursor = (res && res.next_cursor) || null;
-    unreadCount =
+    const serverCount =
       typeof res?.unread_count === 'number'
         ? res.unread_count
         : items.filter((x) => !x.read).length;
+    if (syncUnreadFromServer(serverCount, startRev)) {
+      unreadCount = serverCount;
+      window.dispatchEvent(
+        new CustomEvent('chessdep:notifications-updated', {
+          detail: { count: unreadCount, rev: getMutationRev() },
+        }),
+      );
+    } else {
+      unreadCount = getUnreadCount();
+    }
 
     renderList();
-    window.dispatchEvent(
-      new CustomEvent('chessdep:notifications-updated', { detail: { count: unreadCount } }),
-    );
   } catch (err) {
     initialLoadFailed = true;
     toast((err && err.message) || 'Ошибка загрузки уведомлений', 'error');
@@ -132,20 +152,30 @@ async function onLoadMore() {
   loading = true;
   loadMoreBtn.disabled = true;
 
+  const startRev = getMutationRev();
   try {
     const res = await api(
       'GET',
       `/notifications?before_id=${encodeURIComponent(nextCursor)}&limit=20`,
     );
-    const newItems = (res && res.items) || [];
+    const rawNew = (res && res.items) || [];
     nextCursor = (res && res.next_cursor) || null;
     if (typeof res?.unread_count === 'number') {
-      unreadCount = res.unread_count;
+      if (syncUnreadFromServer(res.unread_count, startRev)) {
+        unreadCount = res.unread_count;
+      } else {
+        unreadCount = getUnreadCount();
+      }
     }
 
-    for (const it of newItems) {
-      items.push(it);
-      listContainer.appendChild(renderNotificationItem(it));
+    const existingIds = new Set(items.map((x) => x.id));
+    for (const raw of rawNew) {
+      const merged = mergeServerItem(raw, startRev);
+      if (!existingIds.has(merged.id)) {
+        existingIds.add(merged.id);
+        items.push(merged);
+        listContainer.appendChild(renderNotificationItem(merged));
+      }
     }
 
     updateHeaderState();
@@ -200,7 +230,7 @@ function renderNotificationItem(item) {
   const cardClasses = ['card', 'notif-card'];
   if (!item.read) cardClasses.push('unread');
 
-  const card = h('div', { class: cardClasses.join(' ') });
+  const card = h('div', { class: cardClasses.join(' '), 'data-notif-id': String(item.id) });
 
   // Icon
   const iconEl = h('div', { class: 'notif-card-icon', 'aria-hidden': 'true' }, kindMeta.icon);
@@ -225,9 +255,7 @@ function renderNotificationItem(item) {
   const actions = h('div', { class: 'notif-card-actions' });
 
   // Actionable notification buttons (accept/decline/status/open game)
-  const actionControls = createNotificationActions(item, {
-    getUnreadCount: () => unreadCount,
-  });
+  const actionControls = createNotificationActions(item);
   actions.appendChild(actionControls);
 
   const allowed = Array.isArray(item.allowed_actions) ? item.allowed_actions : [];
@@ -260,29 +288,33 @@ function renderNotificationItem(item) {
   }
 
   if (!item.read) {
-    const markBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm' }, 'Прочитать');
+    const markBtn = h('button', {
+      type: 'button',
+      class: 'btn btn-ghost btn-sm notif-mark-read-btn',
+      disabled: isNotificationBusy(item.id),
+    }, 'Прочитать');
     markBtn.addEventListener('click', async () => {
-      if (busyIds.has(item.id)) return;
-      busyIds.add(item.id);
+      if (isNotificationBusy(item.id)) return;
+      registerNotificationItem(item);
+      setNotificationBusy(item.id, 'read', true);
       markBtn.disabled = true;
 
       try {
         await api('POST', `/notifications/${item.id}/read`);
+        const detail = commitNotificationRead(item);
         item.read = true;
-        unreadCount = Math.max(0, unreadCount - 1);
+        unreadCount = detail.count;
         card.className = 'card notif-card';
         markBtn.remove();
         updateHeaderState();
         window.dispatchEvent(
-          new CustomEvent('chessdep:notifications-updated', {
-            detail: { count: unreadCount, itemId: item.id, read: true },
-          }),
+          new CustomEvent('chessdep:notifications-updated', { detail }),
         );
       } catch (err) {
         toast((err && err.message) || 'Ошибка обновления статуса', 'error');
         markBtn.disabled = false;
       } finally {
-        busyIds.delete(item.id);
+        setNotificationBusy(item.id, 'read', false);
       }
     });
     actions.appendChild(markBtn);
@@ -303,6 +335,7 @@ async function onMarkAllRead() {
 
   try {
     await api('POST', '/notifications/read-all');
+    const detail = commitNotificationReadAll(items.map((it) => it.id));
     for (const it of items) {
       it.read = true;
     }
@@ -310,7 +343,7 @@ async function onMarkAllRead() {
     renderList();
     toast('Все уведомления прочитаны', 'success');
     window.dispatchEvent(
-      new CustomEvent('chessdep:notifications-updated', { detail: { count: 0, readAll: true } }),
+      new CustomEvent('chessdep:notifications-updated', { detail }),
     );
   } catch (err) {
     toast((err && err.message) || 'Ошибка отметки всех прочитанными', 'error');
@@ -325,14 +358,27 @@ async function onMarkAllRead() {
 
 async function refreshUnreadStateQuietly() {
   if (loading) return;
+  const startRev = getMutationRev();
   try {
     const res = await api('GET', '/notifications/unread-count', undefined, { redirectOn401: false });
-    if (res && typeof res.count === 'number') {
+    if (res && typeof res.count === 'number' && syncUnreadFromServer(res.count, startRev)) {
       unreadCount = res.count;
       updateHeaderState();
     }
   } catch {
     /* ignore */
+  }
+}
+
+function onNotificationBusy(event) {
+  const { itemId, busy } = event?.detail || {};
+  if (itemId === undefined || !listContainer) return;
+  const cards = listContainer.querySelectorAll(
+    `.notif-card[data-notif-id="${CSS.escape(String(itemId))}"]`
+  );
+  for (const card of cards) {
+    const btns = card.querySelectorAll('button');
+    for (const b of btns) b.disabled = Boolean(busy);
   }
 }
 
@@ -343,12 +389,12 @@ function onFocusRefresh() {
 }
 
 function onNotificationsUpdated(event) {
-  if (markingAll) return;
   const detail = event?.detail || {};
   if (detail.readAll) {
     for (const it of items) it.read = true;
     unreadCount = 0;
     if (!loading) renderList();
+    else updateHeaderState();
     return;
   }
   if (detail.itemId !== undefined) {
@@ -359,24 +405,36 @@ function onNotificationsUpdated(event) {
       if (Array.isArray(detail.allowed_actions)) found.allowed_actions = [...detail.allowed_actions];
       if (detail.game_id !== undefined && detail.game_id !== null) found.game_id = detail.game_id;
     }
-    if (typeof detail.count === 'number') unreadCount = detail.count;
+    if (!markingAll && typeof detail.count === 'number') {
+      unreadCount = detail.rev !== undefined && detail.rev < getMutationRev()
+        ? getUnreadCount()
+        : detail.count;
+    }
     if (!loading) renderList();
+    else updateHeaderState();
     return;
   }
+  if (markingAll) return;
   if (typeof detail.count === 'number') {
-    unreadCount = detail.count;
+    unreadCount = detail.rev !== undefined && detail.rev < getMutationRev()
+      ? getUnreadCount()
+      : detail.count;
     updateHeaderState();
   }
 }
 
 function onNotificationsPolled(event) {
-  if (loading || markingAll || busyIds.size || initialLoadFailed) return;
-  if (listContainer && listContainer.querySelector('button:disabled')) return;
-  const fresh = event.detail.items;
-  const byId = new Map(items.map((item) => [item.id, item]));
-  for (const item of fresh) byId.set(item.id, item);
+  if (loading || markingAll || initialLoadFailed) return;
+  if (event.detail?.rev !== undefined && event.detail.rev !== getMutationRev()) return;
+  const fresh = (event.detail.items || []).map((it) => applyLocalOverrides(it));
+  const byId = new Map(items.map((item) => [item.id, applyLocalOverrides(item)]));
+  for (const item of fresh) {
+    if (!isNotificationBusy(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
   items = [...byId.values()].sort((a, b) => b.id - a.id);
-  unreadCount = event.detail.count;
+  unreadCount = getUnreadCount();
   renderList();
 }
 
@@ -389,6 +447,7 @@ function bindPageSync() {
   window.addEventListener('pagehide', onPageCleanup);
   window.addEventListener('chessdep:notifications-polled', onNotificationsPolled);
   window.addEventListener('chessdep:notifications-updated', onNotificationsUpdated);
+  window.addEventListener('chessdep:notifications-busy', onNotificationBusy);
 }
 
 function onPageCleanup() {
@@ -399,6 +458,7 @@ function onPageCleanup() {
   window.removeEventListener('pagehide', onPageCleanup);
   window.removeEventListener('chessdep:notifications-polled', onNotificationsPolled);
   window.removeEventListener('chessdep:notifications-updated', onNotificationsUpdated);
+  window.removeEventListener('chessdep:notifications-busy', onNotificationBusy);
 }
 
 window.addEventListener('pageshow', (e) => {

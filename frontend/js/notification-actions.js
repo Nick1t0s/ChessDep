@@ -1,6 +1,12 @@
 import { api } from './api.js';
 import { h, clear } from './dom.js';
 import { toast } from './toast.js';
+import {
+  commitNotificationAction,
+  isNotificationBusy,
+  registerNotificationItem,
+  setNotificationBusy,
+} from './notification-state.js';
 
 const STATUS_TEXT = {
   accepted: 'Принято',
@@ -11,31 +17,31 @@ const STATUS_TEXT = {
   pending: 'Ожидает ответа',
 };
 
-const busyNotificationIds = new Set();
-
 function stopAllPropagation(e) {
   e.stopPropagation();
 }
 
-export function createNotificationActions(item, { onUpdate, getUnreadCount } = {}) {
-  const container = h('div', { class: 'notif-actions' });
+export function createNotificationActions(item, { onUpdate } = {}) {
+  const container = h('div', { class: 'notif-actions', 'data-notif-id': item ? String(item.id) : '' });
   container.addEventListener('click', stopAllPropagation);
   container.addEventListener('pointerdown', stopAllPropagation);
   container.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
   });
 
-  renderInto(container, item, onUpdate, getUnreadCount);
+  if (item) registerNotificationItem(item);
+  renderInto(container, item, onUpdate);
   return container;
 }
 
-function renderInto(container, item, onUpdate, getUnreadCount) {
+function renderInto(container, item, onUpdate) {
   clear(container);
   if (!item) return;
 
   const allowed = Array.isArray(item.allowed_actions) ? item.allowed_actions : [];
   const state = item.action_state || null;
   const gameId = item.game_id || (item.data && item.data.game_id) || null;
+  const busy = isNotificationBusy(item.id);
 
   if (allowed.length > 0) {
     const btnsRow = h('div', { class: 'notif-action-buttons' });
@@ -46,6 +52,7 @@ function renderInto(container, item, onUpdate, getUnreadCount) {
         {
           type: 'button',
           class: 'btn btn-gold btn-sm notif-action-btn notif-action-accept',
+          disabled: busy,
         },
         'Принять',
       );
@@ -53,7 +60,7 @@ function renderInto(container, item, onUpdate, getUnreadCount) {
       acceptBtn.addEventListener('click', (e) => {
         stopAllPropagation(e);
         e.preventDefault();
-        handleAction(container, item, 'accept', onUpdate, getUnreadCount);
+        handleAction(container, item, 'accept', onUpdate);
       });
       btnsRow.appendChild(acceptBtn);
     }
@@ -64,6 +71,7 @@ function renderInto(container, item, onUpdate, getUnreadCount) {
         {
           type: 'button',
           class: 'btn btn-ghost btn-sm notif-action-btn notif-action-decline',
+          disabled: busy,
         },
         'Отклонить',
       );
@@ -71,7 +79,7 @@ function renderInto(container, item, onUpdate, getUnreadCount) {
       declineBtn.addEventListener('click', (e) => {
         stopAllPropagation(e);
         e.preventDefault();
-        handleAction(container, item, 'decline', onUpdate, getUnreadCount);
+        handleAction(container, item, 'decline', onUpdate);
       });
       btnsRow.appendChild(declineBtn);
     }
@@ -106,46 +114,34 @@ function renderInto(container, item, onUpdate, getUnreadCount) {
   }
 }
 
-async function handleAction(container, item, action, onUpdate, getUnreadCount) {
-  if (busyNotificationIds.has(item.id)) return;
-  busyNotificationIds.add(item.id);
+async function handleAction(container, item, action, onUpdate) {
+  if (isNotificationBusy(item.id)) return;
+  registerNotificationItem(item);
+  setNotificationBusy(item.id, 'action', true);
 
   const btns = container.querySelectorAll('button');
   for (const b of btns) b.disabled = true;
 
   try {
-    const wasUnread = !item.read;
     const res = await api('POST', `/notifications/${item.id}/action`, { action });
     const finalStatus = (res && res.status) || (action === 'accept' ? 'accepted' : 'declined');
     const finalGameId = (res && res.game_id) || item.game_id || (item.data && item.data.game_id) || null;
-    item.action_state = finalStatus;
-    item.allowed_actions = [];
-    item.read = true;
-    if (finalGameId) {
-      item.game_id = finalGameId;
-    }
-
-    let nextCount;
-    if (typeof res?.unread_count === 'number') {
-      nextCount = Math.max(0, res.unread_count);
-    } else if (typeof getUnreadCount === 'function') {
-      const base = Math.max(0, Number(getUnreadCount()) || 0);
-      nextCount = wasUnread ? Math.max(0, base - 1) : base;
-    }
-
-    const detail = {
-      itemId: item.id,
-      read: true,
+    const serverCount = typeof res?.unread_count === 'number' ? res.unread_count : undefined;
+    const detail = commitNotificationAction(item, {
       action_state: finalStatus,
       allowed_actions: [],
       game_id: finalGameId,
-    };
-    if (typeof nextCount === 'number') {
-      detail.count = nextCount;
+      serverCount,
+    });
+    item.action_state = detail.action_state;
+    item.allowed_actions = [];
+    item.read = true;
+    if (detail.game_id) {
+      item.game_id = detail.game_id;
     }
 
     if (typeof onUpdate === 'function') {
-      onUpdate(res, item, { wasUnread, nextCount });
+      onUpdate(res, item, { wasUnread: detail.transitionedToRead, nextCount: detail.count });
     }
     window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', { detail }));
 
@@ -159,11 +155,11 @@ async function handleAction(container, item, action, onUpdate, getUnreadCount) {
       ? (isFriendReq ? 'Заявка в друзья принята' : 'Приглашение принято')
       : (isFriendReq ? 'Заявка в друзья отклонена' : 'Приглашение отклонено');
     toast(msg, 'info');
-    renderInto(container, item, onUpdate, getUnreadCount);
+    renderInto(container, item, onUpdate);
   } catch (err) {
     toast((err && err.message) || 'Ошибка обработки действия', 'error');
     for (const b of btns) b.disabled = false;
   } finally {
-    busyNotificationIds.delete(item.id);
+    setNotificationBusy(item.id, 'action', false);
   }
 }
