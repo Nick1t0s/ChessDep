@@ -2,6 +2,8 @@
 // страницы (/notifications.html) и общих кнопок действий (notification-actions.js).
 
 let mutationRev = 0;
+let lastReadAllRev = 0;
+let readAllBusy = false;
 let unreadCount = 0;
 let unreadInitialized = false;
 const itemsById = new Map();
@@ -40,6 +42,21 @@ export function getUnreadCount() {
 
 export function isUnreadInitialized() {
   return unreadInitialized;
+}
+
+export function isReadAllBusy() {
+  return readAllBusy;
+}
+
+export function setReadAllBusy(busy) {
+  const next = Boolean(busy);
+  if (readAllBusy === next) return;
+  readAllBusy = next;
+  window.dispatchEvent(
+    new CustomEvent('chessdep:notifications-read-all-busy', {
+      detail: { busy: readAllBusy },
+    }),
+  );
 }
 
 export function isNotificationBusy(id) {
@@ -88,7 +105,11 @@ export function mergeServerItem(item, startRev) {
   const rec = getOrCreateRecord(item);
   const merged = { ...item };
 
-  if (rec.readRev > startRev && rec.read) {
+  if (lastReadAllRev > startRev) {
+    rec.read = true;
+    rec.readRev = Math.max(rec.readRev, lastReadAllRev);
+    merged.read = true;
+  } else if (rec.readRev > startRev && rec.read) {
     merged.read = true;
   } else {
     rec.read = Boolean(item.read);
@@ -185,6 +206,7 @@ export function commitNotificationAction(item, { action_state, allowed_actions =
 
 export function commitNotificationReadAll(itemIds = []) {
   mutationRev += 1;
+  lastReadAllRev = mutationRev;
   for (const rec of itemsById.values()) {
     rec.read = true;
     rec.readRev = mutationRev;

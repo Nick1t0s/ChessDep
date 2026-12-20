@@ -10,9 +10,11 @@ import {
   getMutationRev,
   getUnreadCount,
   isNotificationBusy,
+  isReadAllBusy,
   mergeServerItem,
   registerNotificationItem,
   setNotificationBusy,
+  setReadAllBusy,
   syncUnreadFromServer,
 } from './notification-state.js';
 
@@ -26,7 +28,6 @@ const seenIds = new Set();
 let latestItems = [];
 let currentUnreadCount = 0;
 let lastFetchError = false;
-let markingAll = false;
 
 let badgeEl = null;
 let bellBtn = null;
@@ -114,6 +115,7 @@ export function setupNotificationCenter() {
   document.addEventListener('keydown', onDocumentKeydown);
   window.addEventListener('chessdep:notifications-updated', onExternalSync);
   window.addEventListener('chessdep:notifications-busy', onExternalBusy);
+  window.addEventListener('chessdep:notifications-read-all-busy', onExternalReadAllBusy);
 
   startPolling();
 
@@ -129,6 +131,12 @@ function applyItemPatch(list, detail) {
   if (Array.isArray(detail.allowed_actions)) found.allowed_actions = [...detail.allowed_actions];
   if (detail.game_id !== undefined && detail.game_id !== null) found.game_id = detail.game_id;
   return true;
+}
+
+function onExternalReadAllBusy(ev) {
+  if (!markAllBtn) return;
+  const busy = Boolean(ev?.detail?.busy);
+  markAllBtn.disabled = busy || currentUnreadCount === 0;
 }
 
 function onExternalBusy(ev) {
@@ -230,13 +238,13 @@ export function updateBadge(count) {
       badgeEl.textContent = currentUnreadCount > 99 ? '99+' : String(currentUnreadCount);
       badgeEl.setAttribute('aria-label', `${currentUnreadCount} непрочитанных`);
       bellBtn.setAttribute('aria-label', `Уведомления (${currentUnreadCount} непрочитанных)`);
-      if (markAllBtn && !markingAll) markAllBtn.disabled = false;
+      if (markAllBtn && !isReadAllBusy()) markAllBtn.disabled = false;
     } else {
       badgeEl.setAttribute('hidden', 'hidden');
       badgeEl.textContent = '0';
       badgeEl.removeAttribute('aria-label');
       bellBtn.setAttribute('aria-label', 'Уведомления');
-      if (markAllBtn && !markingAll) markAllBtn.disabled = true;
+      if (markAllBtn && !isReadAllBusy()) markAllBtn.disabled = true;
     }
   }
 }
@@ -356,8 +364,8 @@ export function renderPopoverList() {
 }
 
 async function onMarkAllRead() {
-  if (markingAll) return;
-  markingAll = true;
+  if (isReadAllBusy() || currentUnreadCount === 0) return;
+  setReadAllBusy(true);
   if (markAllBtn) markAllBtn.disabled = true;
 
   try {
@@ -375,11 +383,9 @@ async function onMarkAllRead() {
     );
   } catch (err) {
     toast((err && err.message) || 'Не удалось прочитать уведомления', 'error');
-    if (markAllBtn && currentUnreadCount > 0) {
-      markAllBtn.disabled = false;
-    }
   } finally {
-    markingAll = false;
+    setReadAllBusy(false);
+    updateBadge(getUnreadCount());
   }
 }
 
@@ -493,6 +499,7 @@ window.addEventListener('pageshow', (e) => {
     startPolling();
     window.addEventListener('chessdep:notifications-updated', onExternalSync);
     window.addEventListener('chessdep:notifications-busy', onExternalBusy);
+    window.addEventListener('chessdep:notifications-read-all-busy', onExternalReadAllBusy);
     pollNotifications();
   }
 });
@@ -522,6 +529,7 @@ export function stopPolling() {
   window.removeEventListener('pagehide', stopPolling);
   window.removeEventListener('chessdep:notifications-updated', onExternalSync);
   window.removeEventListener('chessdep:notifications-busy', onExternalBusy);
+  window.removeEventListener('chessdep:notifications-read-all-busy', onExternalReadAllBusy);
 }
 
 function formatDate(iso) {

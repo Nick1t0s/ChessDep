@@ -10,9 +10,11 @@ import {
   getMutationRev,
   getUnreadCount,
   isNotificationBusy,
+  isReadAllBusy,
   mergeServerItem,
   registerNotificationItem,
   setNotificationBusy,
+  setReadAllBusy,
   syncUnreadFromServer,
 } from './notification-state.js';
 
@@ -76,8 +78,8 @@ main.append(emptyState, loadingState, listContainer, loadMoreBtn);
 let items = [];
 let nextCursor = null;
 let unreadCount = 0;
-let loading = false;
-let markingAll = false;
+let initialLoading = false;
+let loadingMore = false;
 
 const KIND_INFO = {
   friend_request: { icon: '👤', label: 'Заявка в друзья' },
@@ -97,7 +99,7 @@ function isSafeHref(url) {
 let initialLoadFailed = false;
 
 async function loadInitial() {
-  loading = true;
+  initialLoading = true;
   initialLoadFailed = false;
   loadingState.removeAttribute('hidden');
   emptyState.setAttribute('hidden', 'hidden');
@@ -142,14 +144,14 @@ async function loadInitial() {
     errBox.appendChild(retryBtn);
     listContainer.appendChild(errBox);
   } finally {
-    loading = false;
+    initialLoading = false;
     loadingState.setAttribute('hidden', 'hidden');
   }
 }
 
 async function onLoadMore() {
-  if (loading || !nextCursor) return;
-  loading = true;
+  if (initialLoading || loadingMore || !nextCursor) return;
+  loadingMore = true;
   loadMoreBtn.disabled = true;
 
   const startRev = getMutationRev();
@@ -182,11 +184,9 @@ async function onLoadMore() {
   } catch (err) {
     toast((err && err.message) || 'Ошибка загрузки следующей страницы', 'error');
   } finally {
-    loading = false;
+    loadingMore = false;
     loadMoreBtn.disabled = false;
-    if (!nextCursor) {
-      loadMoreBtn.setAttribute('hidden', 'hidden');
-    }
+    updateHeaderState();
   }
 }
 
@@ -194,7 +194,7 @@ function updateHeaderState() {
   if (unreadCount > 0) {
     unreadBadge.removeAttribute('hidden');
     unreadBadge.textContent = `${unreadCount} новых`;
-    if (!markingAll) markAllBtn.disabled = false;
+    if (!isReadAllBusy()) markAllBtn.disabled = false;
   } else {
     unreadBadge.setAttribute('hidden', 'hidden');
     markAllBtn.disabled = true;
@@ -329,8 +329,8 @@ function renderNotificationItem(item) {
 }
 
 async function onMarkAllRead() {
-  if (markingAll || unreadCount === 0) return;
-  markingAll = true;
+  if (isReadAllBusy() || unreadCount === 0) return;
+  setReadAllBusy(true);
   markAllBtn.disabled = true;
 
   try {
@@ -347,17 +347,15 @@ async function onMarkAllRead() {
     );
   } catch (err) {
     toast((err && err.message) || 'Ошибка отметки всех прочитанными', 'error');
-    if (unreadCount > 0) {
-      markAllBtn.disabled = false;
-    }
   } finally {
-    markingAll = false;
+    setReadAllBusy(false);
+    unreadCount = getUnreadCount();
     updateHeaderState();
   }
 }
 
 async function refreshUnreadStateQuietly() {
-  if (loading) return;
+  if (initialLoading) return;
   const startRev = getMutationRev();
   try {
     const res = await api('GET', '/notifications/unread-count', undefined, { redirectOn401: false });
@@ -368,6 +366,21 @@ async function refreshUnreadStateQuietly() {
   } catch {
     /* ignore */
   }
+}
+
+function replaceCardInDom(item) {
+  if (!listContainer || !item) return;
+  const existing = listContainer.querySelector(
+    `.notif-card[data-notif-id="${CSS.escape(String(item.id))}"]`
+  );
+  if (existing) {
+    existing.replaceWith(renderNotificationItem(item));
+  }
+}
+
+function onReadAllBusy(event) {
+  const busy = Boolean(event?.detail?.busy);
+  markAllBtn.disabled = busy || unreadCount === 0;
 }
 
 function onNotificationBusy(event) {
@@ -392,8 +405,8 @@ function onNotificationsUpdated(event) {
   const detail = event?.detail || {};
   if (detail.readAll) {
     for (const it of items) it.read = true;
-    unreadCount = 0;
-    if (!loading) renderList();
+    unreadCount = getUnreadCount();
+    if (!initialLoading) renderList();
     else updateHeaderState();
     return;
   }
@@ -405,16 +418,20 @@ function onNotificationsUpdated(event) {
       if (Array.isArray(detail.allowed_actions)) found.allowed_actions = [...detail.allowed_actions];
       if (detail.game_id !== undefined && detail.game_id !== null) found.game_id = detail.game_id;
     }
-    if (!markingAll && typeof detail.count === 'number') {
+    if (typeof detail.count === 'number') {
       unreadCount = detail.rev !== undefined && detail.rev < getMutationRev()
         ? getUnreadCount()
         : detail.count;
     }
-    if (!loading) renderList();
-    else updateHeaderState();
+    if (!initialLoading) {
+      if (found) replaceCardInDom(found);
+      updateHeaderState();
+    } else {
+      updateHeaderState();
+    }
     return;
   }
-  if (markingAll) return;
+  if (isReadAllBusy()) return;
   if (typeof detail.count === 'number') {
     unreadCount = detail.rev !== undefined && detail.rev < getMutationRev()
       ? getUnreadCount()
@@ -424,7 +441,7 @@ function onNotificationsUpdated(event) {
 }
 
 function onNotificationsPolled(event) {
-  if (loading || markingAll || initialLoadFailed) return;
+  if (initialLoading || loadingMore || isReadAllBusy() || initialLoadFailed) return;
   if (event.detail?.rev !== undefined && event.detail.rev !== getMutationRev()) return;
   const fresh = (event.detail.items || []).map((it) => applyLocalOverrides(it));
   const byId = new Map(items.map((item) => [item.id, applyLocalOverrides(item)]));
@@ -448,6 +465,7 @@ function bindPageSync() {
   window.addEventListener('chessdep:notifications-polled', onNotificationsPolled);
   window.addEventListener('chessdep:notifications-updated', onNotificationsUpdated);
   window.addEventListener('chessdep:notifications-busy', onNotificationBusy);
+  window.addEventListener('chessdep:notifications-read-all-busy', onReadAllBusy);
 }
 
 function onPageCleanup() {
@@ -459,6 +477,7 @@ function onPageCleanup() {
   window.removeEventListener('chessdep:notifications-polled', onNotificationsPolled);
   window.removeEventListener('chessdep:notifications-updated', onNotificationsUpdated);
   window.removeEventListener('chessdep:notifications-busy', onNotificationBusy);
+  window.removeEventListener('chessdep:notifications-read-all-busy', onReadAllBusy);
 }
 
 window.addEventListener('pageshow', (e) => {

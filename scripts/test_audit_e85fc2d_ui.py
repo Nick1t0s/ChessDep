@@ -620,6 +620,244 @@ def test_notification_stale_gets_and_accept_binding(browser, base_url):
     print("[PASS] notification_stale_gets_and_accept_binding")
 
 
+def test_notification_review_3_defects(browser, base_url):
+    def make_req(nid, title, read=False):
+        return {
+            "id": nid,
+            "kind": "friend_request",
+            "title": title,
+            "body": "alice",
+            "read": read,
+            "created_at": "2026-12-20T07:00:00Z",
+            "href": "/friends.html",
+            "data": {"friendship_id": nid, "requester_id": nid + 100},
+            "action_state": "pending",
+            "allowed_actions": ["accept", "decline"],
+        }
+
+    # --- 1. Decline during delayed onLoadMore (both success and error) ---
+    for fail_more in (False, True):
+        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = ctx.new_page()
+        action_posts = []
+        n10 = make_req(10, "Заявка 10")
+        n5 = make_req(5, "Заявка 5", read=False)
+        page.add_init_script("""
+          const orig = window.fetch;
+          window.__moreGate = null;
+          window.fetch = (u, o) => {
+            if (typeof u === 'string' && u.includes('before_id=10')) {
+              return new Promise(r => {
+                window.__moreGate = (status, payload) => r(new Response(
+                  JSON.stringify(payload),
+                  { status, headers: { 'content-type': 'application/json' } }
+                ));
+              });
+            }
+            return orig(u, o);
+          };
+        """)
+
+        def h1(route):
+            u = route.request.url
+            if "/me/gifts/unseen-count" in u: return json_resp(route, {"count": 0})
+            if "/api/v1/me" in u: return json_resp(route, {"id": 1, "login": "bob", "role": "user", "elo": 1200, "balance": 100})
+            if "/notifications/10/action" in u:
+                action_posts.append(u)
+                return json_resp(route, {"status": "declined"})
+            if "/api/v1/notifications?limit=20" in u: return json_resp(route, {"items": [n10], "unread_count": 1, "next_cursor": 10})
+            if "/api/v1/notifications?limit=10" in u: return json_resp(route, {"items": [n10], "unread_count": 1, "next_cursor": None})
+            return json_resp(route, {})
+
+        page.route("**/api/v1/**", h1)
+        page.goto(f"{base_url}/notifications.html", wait_until="networkidle")
+        page.locator(".notif-load-more").click()
+        page.wait_for_function("() => typeof window.__moreGate === 'function'")
+
+        # Decline item 10 via popover while loadMore is in flight
+        page.locator(".notif-bell-btn").click()
+        page.wait_for_timeout(80)
+        page.locator(".notif-popover .notif-actions[data-notif-id='10'] button:has-text('Отклонить')").click()
+        page.wait_for_timeout(80)
+
+        # Card on main page MUST update IMMEDIATELY while loadMore is still pending!
+        card10 = page.locator("main .notif-card[data-notif-id='10']")
+        assert page.locator(".notif-header-badge").is_hidden()
+        assert page.locator(".notif-bell-btn .notif-badge").is_hidden()
+        assert "unread" not in (card10.get_attribute("class") or "").split()
+        assert card10.locator("button:has-text('Принять')").count() == 0
+        assert card10.locator("button:has-text('Отклонить')").count() == 0
+        assert card10.locator("button:has-text('Прочитать')").count() == 0
+        assert "Отклонено" in card10.inner_text()
+
+        # Resolve delayed loadMore (success or HTTP 500)
+        if fail_more:
+            page.evaluate("() => window.__moreGate(500, { error: { code: 'ERR', message: 'more_fail' } })")
+        else:
+            page.evaluate("p => window.__moreGate(200, p)", {"items": [n5], "unread_count": 1, "next_cursor": 5})
+        page.wait_for_timeout(120)
+
+        assert page.locator(".notif-header-badge").is_hidden()
+        assert page.locator(".notif-bell-btn .notif-badge").is_hidden()
+        assert "unread" not in (card10.get_attribute("class") or "").split()
+        assert card10.locator("button:has-text('Принять')").count() == 0
+        assert card10.locator("button:has-text('Отклонить')").count() == 0
+        assert card10.locator("button:has-text('Прочитать')").count() == 0
+        assert "Отклонено" in card10.inner_text()
+        assert page.locator(".notif-load-more").is_visible()
+        if not fail_more:
+            assert page.locator("main .notif-card[data-notif-id='5']").count() == 1
+        assert len(action_posts) == 1
+        ctx.close()
+
+    # --- 2. read-all protects previously unknown item in delayed loadMore,
+    #        while a fresh GET started AFTER read-all shows genuinely new unread item ---
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    page = ctx.new_page()
+    srv2 = {"unread": 2, "read_all_done": False}
+    n10 = make_req(10, "Заявка 10")
+    n5 = make_req(5, "Заявка 5")
+    n99 = make_req(99, "Новая заявка 99", read=False)
+    page.add_init_script("""
+      const orig = window.fetch;
+      window.__moreGate2 = null;
+      window.fetch = (u, o) => {
+        if (typeof u === 'string' && u.includes('before_id=10')) {
+          return new Promise(r => {
+            window.__moreGate2 = (payload) => r(new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } }));
+          });
+        }
+        return orig(u, o);
+      };
+    """)
+
+    def h2(route):
+        u = route.request.url
+        if "/me/gifts/unseen-count" in u: return json_resp(route, {"count": 0})
+        if "/api/v1/me" in u: return json_resp(route, {"id": 1, "login": "bob", "role": "user", "elo": 1200, "balance": 100})
+        if "/notifications/read-all" in u:
+            srv2["read_all_done"] = True
+            srv2["unread"] = 0
+            return json_resp(route, {"ok": True})
+        if "/api/v1/notifications?limit=20" in u:
+            return json_resp(route, {"items": [n10], "unread_count": srv2["unread"], "next_cursor": 10})
+        if "/api/v1/notifications?limit=10" in u:
+            if srv2["read_all_done"]:
+                return json_resp(route, {"items": [n99, {**n10, "read": True}], "unread_count": 1, "next_cursor": None})
+            return json_resp(route, {"items": [n10], "unread_count": srv2["unread"], "next_cursor": None})
+        return json_resp(route, {})
+
+    page.route("**/api/v1/**", h2)
+    page.goto(f"{base_url}/notifications.html", wait_until="networkidle")
+    page.locator(".notif-load-more").click()
+    page.wait_for_function("() => typeof window.__moreGate2 === 'function'")
+    page.locator(".notif-mark-all-btn").click()
+    page.wait_for_timeout(120)
+    assert page.locator(".notif-header-badge").is_hidden()
+    assert page.locator(".notif-bell-btn .notif-badge").is_hidden()
+
+    # Resolve stale loadMore containing previously UNKNOWN unread item n5
+    page.evaluate("p => window.__moreGate2(p)", {"items": [n5], "unread_count": 2, "next_cursor": 5})
+    page.wait_for_timeout(120)
+    card5 = page.locator("main .notif-card[data-notif-id='5']")
+    assert card5.count() == 1
+    assert "unread" not in (card5.get_attribute("class") or "").split()
+    assert card5.locator("button:has-text('Прочитать')").count() == 0
+    assert card5.locator("button:has-text('Принять')").count() == 1  # action_state independent!
+    assert page.locator(".notif-header-badge").is_hidden()
+    assert page.locator(".notif-bell-btn .notif-badge").is_hidden()
+    assert page.locator(".notif-load-more").is_visible()
+
+    # Fresh GET started AFTER read-all MUST show genuinely new unread item n99 as unread!
+    page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(150)
+    card99 = page.locator("main .notif-card[data-notif-id='99']")
+    assert card99.count() == 1
+    assert "unread" in (card99.get_attribute("class") or "").split()
+    assert card99.locator("button:has-text('Прочитать')").count() == 1
+    assert page.locator(".notif-header-badge").inner_text() == "1 новых"
+    assert page.locator(".notif-bell-btn .notif-badge").inner_text() == "1"
+    ctx.close()
+
+    # --- 3. HTTP 500 on /read-all from BOTH page AND popover preserves individual decline
+    #        and blocks parallel /read-all across both UIs ---
+    for source in ("page", "popover"):
+        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = ctx.new_page()
+        read_all_posts = []
+        action_posts = []
+        n10 = make_req(10, "Заявка 10")
+        n11 = make_req(11, "Заявка 11")
+        page.add_init_script("""
+          const orig = window.fetch;
+          window.__failReadAll = null;
+          window.fetch = (u, o) => {
+            if (typeof u === 'string' && u.includes('/notifications/read-all')) {
+              return new Promise(r => {
+                window.__failReadAll = () => r(new Response(JSON.stringify({ error: { code: 'ERR', message: 'boom' } }), { status: 500, headers: { 'content-type': 'application/json' } }));
+              });
+            }
+            return orig(u, o);
+          };
+        """)
+
+        def h3(route):
+            u = route.request.url
+            if "/me/gifts/unseen-count" in u: return json_resp(route, {"count": 0})
+            if "/api/v1/me" in u: return json_resp(route, {"id": 1, "login": "bob", "role": "user", "elo": 1200, "balance": 100})
+            if "/notifications/10/action" in u:
+                action_posts.append(u)
+                return json_resp(route, {"status": "declined"})
+            if "/notifications/read-all" in u:
+                read_all_posts.append(u)
+                return json_resp(route, {"error": {"code": "ERR", "message": "boom"}}, status=500)
+            if "/api/v1/notifications" in u: return json_resp(route, {"items": [n10, n11], "unread_count": 2, "next_cursor": None})
+            return json_resp(route, {})
+
+        page.route("**/api/v1/**", h3)
+        page.goto(f"{base_url}/notifications.html", wait_until="networkidle")
+
+        if source == "page":
+            page.locator(".notif-mark-all-btn").click()
+            page.wait_for_function("() => typeof window.__failReadAll === 'function'")
+            page.locator(".notif-bell-btn").click()
+            page.wait_for_timeout(80)
+        else:
+            page.locator(".notif-bell-btn").click()
+            page.wait_for_timeout(80)
+            page.locator(".notif-popover button:has-text('Прочитать все')").click()
+            page.wait_for_function("() => typeof window.__failReadAll === 'function'")
+
+        # Both «Прочитать все» buttons MUST be disabled synchronously (no parallel /read-all!)
+        assert page.locator(".notif-mark-all-btn").is_disabled()
+        assert page.locator(".notif-popover button:has-text('Прочитать все')").is_disabled()
+
+        # Decline item 10 while /read-all is still in flight
+        if source == "page":
+            page.locator("main .notif-card[data-notif-id='10'] button:has-text('Отклонить')").click()
+        else:
+            page.locator(".notif-popover .notif-actions[data-notif-id='10'] button:has-text('Отклонить')").click()
+        page.wait_for_timeout(120)
+
+        # Now fail /read-all with HTTP 500
+        page.evaluate("() => window.__failReadAll()")
+        page.wait_for_timeout(120)
+
+        card10 = page.locator("main .notif-card[data-notif-id='10']")
+        assert page.locator(".notif-header-badge").inner_text() == "1 новых", f"{source}: page badge mismatch"
+        assert page.locator(".notif-bell-btn .notif-badge").inner_text() == "1", f"{source}: bell badge mismatch"
+        assert "unread" not in (card10.get_attribute("class") or "").split()
+        assert "Отклонено" in card10.inner_text()
+        assert card10.locator("button:has-text('Принять')").count() == 0
+        assert card10.locator("button:has-text('Отклонить')").count() == 0
+        assert card10.locator("button:has-text('Прочитать')").count() == 0
+        assert not page.locator(".notif-mark-all-btn").is_disabled()
+        assert not page.locator(".notif-popover button:has-text('Прочитать все')").is_disabled()
+        assert len(action_posts) == 1
+        ctx.close()
+    print("[PASS] notification_review_3_defects")
+
+
 def test_friend_picker_controlled_race(browser, base_url):
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})
     page = ctx.new_page()
@@ -954,12 +1192,13 @@ def main():
             test_layout_responsive_landscape_and_narrow_tabbar(b, base_url, artifacts)
             test_notification_double_decrement_and_read_all(b, base_url)
             test_notification_stale_gets_and_accept_binding(b, base_url)
+            test_notification_review_3_defects(b, base_url)
             test_friend_picker_controlled_race(b, base_url)
             test_case_transitionend_live(b, base_url)
             test_market_item_trade_history_leaderboard_items_nav(b, base_url)
             test_history_server_cursors_and_admin_hash(b, base_url)
             b.close()
-        print("ALL 8 AUDIT UI GROUPS PASSED")
+        print("ALL 9 AUDIT UI GROUPS PASSED")
     finally:
         httpd.shutdown()
 
