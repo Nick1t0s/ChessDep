@@ -107,6 +107,7 @@
 
 /* Меню «Ещё»: над таб-баром, только на мобильной ширине */
 .tabbar-menu {
+  box-sizing: border-box;
   position: fixed;
   right: 8px;
   bottom: calc(60px + env(safe-area-inset-bottom));
@@ -114,6 +115,9 @@
   display: flex;
   flex-direction: column;
   min-width: 190px;
+  max-height: calc(100dvh - 68px - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -121,7 +125,9 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
 }
 
+.tabbar-menu > * { flex-shrink: 0; }
 .tabbar-menu[hidden] { display: none; }
+.tabbar-menu .tabbar-more-market { display: none; }
 
 .tabbar-menu a,
 .tabbar-menu-logout {
@@ -152,6 +158,12 @@
   .topbar-right .admin-link,
   .topbar-right .gift-badge,
   .topbar-right .btn-logout { display: none; }
+}
+
+@media (max-width: 389px) {
+  .tabbar .tabbar-market { display: none; }
+  .tabbar-menu .tabbar-more-market { display: block; }
+  .tabbar-more-btn.tabbar-more-market-active { color: var(--gold); }
 }
 
 @media (min-width: 900px) and (min-height: 501px) {

@@ -100,12 +100,18 @@ export async function initLayout({ auth = 'required', active = '' } = {}) {
   if (auth !== 'none') {
     const tabbar = h('nav', { class: 'tabbar' });
     for (const [label, href, key] of TABBAR) {
-      tabbar.appendChild(h('a', { href, class: key === active ? 'active' : '' }, label));
+      const cls = [key === active ? 'active' : '', key === 'market' ? 'tabbar-market' : ''].filter(Boolean).join(' ');
+      tabbar.appendChild(h('a', { href, class: cls }, label));
     }
-    const inMore = MORE.some(([, , key]) => key === active);
-    const moreBtn = h('button', { type: 'button', class: ['tabbar-more-btn', inMore ? 'active' : ''] }, 'Ещё');
+    const inMore = MORE.some(([, , key]) => key === active) || (active === 'admin' && me !== null && me.role === 'admin');
+    const moreBtnClasses = ['tabbar-more-btn', inMore ? 'active' : '', active === 'market' ? 'tabbar-more-market-active' : ''].filter(Boolean);
+    const moreBtn = h('button', { type: 'button', class: moreBtnClasses }, 'Ещё');
     moreBtn.setAttribute('aria-expanded', 'false');
     const moreMenu = h('nav', { class: 'tabbar-menu', hidden: true });
+    moreMenu.appendChild(h('a', {
+      href: '/market.html',
+      class: ['tabbar-more-market', active === 'market' ? 'active' : ''].filter(Boolean).join(' '),
+    }, 'Маркет'));
     for (const [label, href, key] of MORE) {
       const attrs = { href, class: key === active ? 'active' : '' };
       if (key === 'gifts') {
