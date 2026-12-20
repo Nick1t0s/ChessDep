@@ -26,21 +26,31 @@ from app.services import catalog_admin, economy, games as games_service, matchma
 from tests.conftest import give_items, set_balance
 
 
-async def _wait_for_advisory_waiter(timeout: float = 5.0) -> None:
-    """Ждёт появления транзакции PostgreSQL, заблокированной на advisory lock."""
+async def _backend_pid(db) -> int:
+    pid = await db.scalar(text("SELECT pg_backend_pid()"))
+    assert isinstance(pid, int)
+    return pid
+
+
+async def _wait_for_blocked_by(holder_pid: int, timeout: float = 5.0) -> None:
+    """Ждёт конкретную транзакцию PostgreSQL, заблокированную holder_pid на advisory lock."""
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
         async with SessionLocal() as db:
             waiting = await db.scalar(
                 text(
                     "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'"
-                )
+                    "WHERE :holder_pid = ANY(pg_blocking_pids(pid)) "
+                    "AND wait_event_type = 'Lock' AND wait_event = 'advisory'"
+                ),
+                {"holder_pid": holder_pid},
             )
         if waiting and waiting > 0:
             return
         await asyncio.sleep(0.01)
-    raise AssertionError("Вторая транзакция не дошла до ожидания advisory lock")
+    raise AssertionError(
+        f"Вторая транзакция не дошла до ожидания advisory lock от PID {holder_pid}"
+    )
 
 
 async def _user_id(client) -> int:
@@ -88,12 +98,14 @@ async def test_match_pair_vs_block_user_match_first_barrier(alice, bob) -> None:
     b_ticket = await redis_client.get(f"mm:ticket:{bob_id}")
     entered_create = asyncio.Event()
     release_create = asyncio.Event()
+    holder_pid: list[int] = []
     real_create_game = matchmaking.create_game
 
-    async def gated_create_game(*args, **kwargs):
+    async def gated_create_game(db, *args, **kwargs):
+        holder_pid.append(await _backend_pid(db))
         entered_create.set()
         await asyncio.wait_for(release_create.wait(), timeout=5.0)
-        return await real_create_game(*args, **kwargs)
+        return await real_create_game(db, *args, **kwargs)
 
     async def run_match():
         with patch.object(matchmaking, "create_game", side_effect=gated_create_game):
@@ -118,8 +130,8 @@ async def test_match_pair_vs_block_user_match_first_barrier(alice, bob) -> None:
     block_task = asyncio.create_task(run_block())
 
     await asyncio.wait_for(entered_create.wait(), timeout=5.0)
-    # Детерминированно ждём, пока block_task упрётся в lock_social_user (advisory lock).
-    await _wait_for_advisory_waiter()
+    # Детерминированно ждём, пока block_task упрётся в lock_social_user, удерживаемый holder_pid.
+    await _wait_for_blocked_by(holder_pid[0])
     block_finished_while_match_held = block_task.done()
     release_create.set()
 
@@ -158,6 +170,7 @@ async def test_match_pair_vs_block_user_block_first_barrier(alice, bob) -> None:
     low_id, high_id = sorted((alice_id, bob_id))
     block_holding_locks = asyncio.Event()
     release_block = asyncio.Event()
+    holder_pid: list[int] = []
     real_lock_social = social_settings.lock_social_user
     lock_calls = 0
 
@@ -166,6 +179,7 @@ async def test_match_pair_vs_block_user_block_first_barrier(alice, bob) -> None:
         await real_lock_social(db, uid)
         lock_calls += 1
         if lock_calls == 2:
+            holder_pid.append(await _backend_pid(db))
             block_holding_locks.set()
             await asyncio.wait_for(release_block.wait(), timeout=5.0)
 
@@ -195,7 +209,7 @@ async def test_match_pair_vs_block_user_block_first_barrier(alice, bob) -> None:
     await redis_client.lrem("mm:queue:3+2", 0, str(bob_id))
 
     match_task = asyncio.create_task(run_match())
-    await _wait_for_advisory_waiter()
+    await _wait_for_blocked_by(holder_pid[0])
     match_bypassed_block = match_task.done()
     release_block.set()
 
@@ -324,10 +338,12 @@ async def test_grant_item_vs_retire_set_serialized(admin, alice) -> None:
 
     retire_locked = asyncio.Event()
     release_retire = asyncio.Event()
+    holder_pid: list[int] = []
     real_lock_set = catalog_admin._lock_set
 
     async def gated_lock_set(db, sid):
         row = await real_lock_set(db, sid)
+        holder_pid.append(await _backend_pid(db))
         retire_locked.set()
         await asyncio.wait_for(release_retire.wait(), timeout=5.0)
         return row
@@ -351,7 +367,7 @@ async def test_grant_item_vs_retire_set_serialized(admin, alice) -> None:
     retire_task = asyncio.create_task(run_retire())
     await asyncio.wait_for(retire_locked.wait(), timeout=5.0)
     grant_task = asyncio.create_task(run_grant())
-    await _wait_for_advisory_waiter()
+    await _wait_for_blocked_by(holder_pid[0])
     grant_bypassed_lock = grant_task.done()
     release_retire.set()
 
