@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Response, status
@@ -12,6 +13,7 @@ from app.models.user import User
 from app.services.social_matches import (
     create_rematch_domain,
     decline_invite_domain,
+    get_incoming_rematch_domain,
     handle_notification_action,
 )
 
@@ -29,6 +31,23 @@ class RematchOut(BaseModel):
     status: str = "sent"
 
 
+class IncomingRematchInviteOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str
+    expires_at: datetime
+    from_login: str
+    time_control: str
+    mode: str
+    notification_id: int | None = None
+
+
+class IncomingRematchOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    invite: IncomingRematchInviteOut | None = None
+
+
 class NotificationActionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -40,6 +59,15 @@ class NotificationActionOut(BaseModel):
 
     status: str
     game_id: str | None = None
+
+
+@router.get("/games/{game_id}/rematch/incoming", response_model=IncomingRematchOut)
+async def get_incoming_rematch(
+    game_id: uuid.UUID,
+    user: UserDep,
+    db: DbDep,
+) -> dict:
+    return await get_incoming_rematch_domain(db, game_id, user)
 
 
 @router.post("/games/{game_id}/rematch", response_model=RematchOut)

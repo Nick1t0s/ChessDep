@@ -88,7 +88,9 @@ services:
 
   api-test:
     profiles: [test]
-    build: ./backend
+    build:
+      context: ./backend
+      target: test
     environment:
       DATABASE_URL: postgresql+asyncpg://test:test@postgres-test:5432/test
       REDIS_URL: redis://redis-test:6379/0

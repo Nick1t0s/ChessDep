@@ -4,8 +4,8 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import or_, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import bindparam, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.core.clock as clock
@@ -193,9 +193,15 @@ async def decline_invite_domain(
             or_(
                 Notification.href == f"/invite.html?code={code}",
                 Notification.href.like(f"%code={code}%"),
+                Notification.data["invite_code"].astext == code,
             )
         )
-        .values(read=True)
+        .values(
+            read=True,
+            data=Notification.data.op("||")(
+                bindparam("declined_patch", {"invite_status": "declined"}, type_=JSONB)
+            ),
+        )
     )
 
 
@@ -317,6 +323,75 @@ async def create_rematch_domain(
     return {"code": invite.code, "expires_at": invite.expires_at, "status": "sent"}
 
 
+async def get_incoming_rematch_domain(
+    db: AsyncSession, game_id: uuid.UUID, user: User, now: datetime | None = None
+) -> dict[str, Any]:
+    if now is None:
+        now = clock.now()
+
+    game = await db.get(Game, game_id)
+    if game is None or user.id not in (game.white_id, game.black_id):
+        raise AppError(404, "GAME_NOT_FOUND", "Партия не найдена")
+    if game.status != "finished":
+        return {"invite": None}
+
+    opponent_id = game.black_id if user.id == game.white_id else game.white_id
+    try:
+        await ensure_not_blocked(db, user.id, opponent_id)
+    except AppError:
+        return {"invite": None}
+
+    opponent = await db.get(User, opponent_id)
+    if opponent is None or opponent.is_banned:
+        return {"invite": None}
+
+    live_invites = (
+        await db.scalars(
+            select(Invite)
+            .where(
+                Invite.source_game_id == game.id,
+                Invite.creator_id == opponent_id,
+                Invite.target_user_id == user.id,
+                Invite.game_id.is_(None),
+                Invite.expires_at > now,
+            )
+            .order_by(Invite.created_at.desc())
+        )
+    ).all()
+
+    for invite in live_invites:
+        delivery = await db.scalar(
+            select(InviteDelivery).where(
+                InviteDelivery.code == invite.code,
+                InviteDelivery.recipient_id == user.id,
+            )
+        )
+        if delivery is not None and delivery.status != "pending":
+            continue
+        notif_id = await db.scalar(
+            select(Notification.id)
+            .where(
+                Notification.user_id == user.id,
+                Notification.kind == "match_invite",
+                Notification.data["invite_code"].astext == invite.code,
+            )
+            .order_by(Notification.id.desc())
+            .limit(1)
+        )
+        return {
+            "invite": {
+                "code": invite.code,
+                "expires_at": invite.expires_at,
+                "from_login": opponent.login,
+                "time_control": invite.time_control,
+                "mode": invite.mode,
+                "notification_id": notif_id,
+            }
+        }
+
+    return {"invite": None}
+
+
 def _extract_invite_code(notification: Any) -> str | None:
     data = getattr(notification, "data", None) or {}
     if isinstance(data, dict) and "invite_code" in data:
@@ -402,7 +477,9 @@ async def notification_action_info(
         now = clock.now()
 
         if invite is None:
-            if delivery_status == "declined":
+            data = getattr(notification, "data", None)
+            data_status = data.get("invite_status") if isinstance(data, dict) else None
+            if delivery_status == "declined" or data_status == "declined":
                 return {"action_state": "declined", "allowed_actions": [], "game_id": None}
             if delivery_status == "accepted":
                 return {"action_state": "accepted", "allowed_actions": [], "game_id": None}

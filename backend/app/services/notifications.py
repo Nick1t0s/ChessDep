@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Text, and_, cast, exists, func, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.core.clock as clock
@@ -94,8 +94,8 @@ async def mark_read(db: AsyncSession, user_id: int, notification_id: int) -> Non
     notification = await db.get(Notification, notification_id)
     if notification is None or notification.user_id != user_id:
         raise _NOTIFICATION_NOT_FOUND
-    if not notification.read:
-        notification.read = True
+    # Единый порядок блокировок: ItemTransfer -> MarketListing -> Notification.
+    # Не помечаем Notification dirty до обновления связанных записей (из-за autoflush).
     data = notification.data if isinstance(notification.data, dict) else {}
     if notification.kind == "gift":
         transfer_id = data.get("transfer_id")
@@ -122,14 +122,20 @@ async def mark_read(db: AsyncSession, user_id: int, notification_id: int) -> Non
                 )
                 .values(seller_seen=True)
             )
+    if not notification.read:
+        await db.execute(
+            update(Notification)
+            .where(
+                Notification.id == notification_id,
+                Notification.user_id == user_id,
+                Notification.read.is_(False),
+            )
+            .values(read=True)
+        )
 
 
 async def mark_all_read(db: AsyncSession, user_id: int) -> None:
-    await db.execute(
-        update(Notification)
-        .where(Notification.user_id == user_id, Notification.read.is_(False))
-        .values(read=True)
-    )
+    # Единый порядок блокировок: ItemTransfer -> MarketListing -> Notification.
     await db.execute(
         update(ItemTransfer)
         .where(
@@ -146,4 +152,42 @@ async def mark_all_read(db: AsyncSession, user_id: int) -> None:
             MarketListing.seller_seen.is_(False),
         )
         .values(seller_seen=True)
+    )
+    gift_transfer_id = Notification.data["transfer_id"].astext
+    sale_listing_id = Notification.data["listing_id"].astext
+    has_unseen_gift = exists(
+        select(1).where(
+            ItemTransfer.to_user_id == user_id,
+            ItemTransfer.kind == "gift",
+            ItemTransfer.seen.is_(False),
+            cast(ItemTransfer.id, Text) == gift_transfer_id,
+        )
+    )
+    has_unseen_sale = exists(
+        select(1).where(
+            MarketListing.seller_id == user_id,
+            MarketListing.seller_seen.is_(False),
+            cast(MarketListing.id, Text) == sale_listing_id,
+        )
+    )
+    # Не помечаем прочитанными подарки/продажи, чьи связанные записи появились
+    # конкурентно после первых двух UPDATE и всё ещё не отмечены просмотренными.
+    await db.execute(
+        update(Notification)
+        .where(
+            Notification.user_id == user_id,
+            Notification.read.is_(False),
+            or_(
+                Notification.kind.notin_(("gift", "market_sale")),
+                and_(
+                    Notification.kind == "gift",
+                    or_(gift_transfer_id.is_(None), not_(has_unseen_gift)),
+                ),
+                and_(
+                    Notification.kind == "market_sale",
+                    or_(sale_listing_id.is_(None), not_(has_unseen_sale)),
+                ),
+            ),
+        )
+        .values(read=True)
     )

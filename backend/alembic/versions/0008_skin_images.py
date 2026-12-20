@@ -81,9 +81,11 @@ def upgrade() -> None:
         changed = False
         for loadout, side in ((white, "w"), (black, "b")):
             for slot, item in loadout.items():
-                if isinstance(item, dict) and item.get("asset", {}).get("type") == "stub":
-                    item["asset"] = _png(_fallback_name(item.get("code"), slot, side))
-                    changed = True
+                if isinstance(item, dict):
+                    asset = item.get("asset")
+                    if isinstance(asset, dict) and asset.get("type") == "stub":
+                        item["asset"] = _png(_fallback_name(item.get("code"), slot, side))
+                        changed = True
         if changed:
             conn.execute(
                 sa.text(
@@ -117,9 +119,11 @@ def downgrade() -> None:
         changed = False
         for loadout, side_stub in ((white, _STUB_W), (black, _STUB_B)):
             for slot, item in loadout.items():
-                if isinstance(item, dict) and item.get("asset", {}).get("type") == "png":
-                    item["asset"] = _STUB_BOARD if slot == "board" else side_stub
-                    changed = True
+                if isinstance(item, dict):
+                    asset = item.get("asset")
+                    if isinstance(asset, dict) and asset.get("type") == "png":
+                        item["asset"] = _STUB_BOARD if slot == "board" else side_stub
+                        changed = True
         if changed:
             conn.execute(
                 sa.text(

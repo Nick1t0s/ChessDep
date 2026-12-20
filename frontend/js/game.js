@@ -12,6 +12,8 @@ import { openModal, confirmModal } from './modal.js';
 import { createMoveList } from './game-moves.js';
 import { createChat } from './game-chat.js';
 import { createUserSocialControls } from './social-controls.js';
+import { pollNotifications } from './notification-center.js';
+import { commitNotificationAction } from './notification-state.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -63,23 +65,66 @@ async function main() {
   let pollInFlight = false;
   let rematchBtnRef = null;
   let rematchMsgRef = null;
+  let incomingRematchBox = null;
+  let incomingRematchInvite = null;
+  let incomingRematchBusy = false;
+  let incomingRematchInFlight = false;
+  let incomingRematchRefreshQueued = false;
+  let incomingRematchExpiryTimer = null;
+  let incomingRematchSyncBound = false;
+  let incomingRematchRenderedKey = null;
+  let incomingRematchExpiryCheckedKey = null;
+  let incomingRematchEpoch = 0;
   let clockTimer = null;
   let conn = null;
   let wsOpenedOnce = false;
+  let restoring = false;
+  let restoreSeq = 0;
 
   window.addEventListener('pagehide', cleanupPage);
+  window.addEventListener('pageshow', onPageShow);
   window.addEventListener('beforeunload', cleanupRematch);
+
+  function clearIncomingRematchExpiry() {
+    if (incomingRematchExpiryTimer !== null) {
+      clearTimeout(incomingRematchExpiryTimer);
+      incomingRematchExpiryTimer = null;
+    }
+  }
+
+  function unbindIncomingRematchSync() {
+    if (!incomingRematchSyncBound) return;
+    incomingRematchSyncBound = false;
+    window.removeEventListener('chessdep:notifications-polled', onIncomingRematchEvent);
+    window.removeEventListener('chessdep:notifications-updated', onIncomingRematchEvent);
+  }
+
+  function bindIncomingRematchSync() {
+    if (incomingRematchSyncBound) return;
+    incomingRematchSyncBound = true;
+    window.addEventListener('chessdep:notifications-polled', onIncomingRematchEvent);
+    window.addEventListener('chessdep:notifications-updated', onIncomingRematchEvent);
+  }
+
+  function onIncomingRematchEvent() {
+    if (!endShown || state === null || state.status !== 'finished' || isSpectator()) return;
+    refreshIncomingRematch();
+  }
 
   function cleanupRematch() {
     if (rematchPollTimer !== null) {
       clearInterval(rematchPollTimer);
       rematchPollTimer = null;
     }
+    clearIncomingRematchExpiry();
     pollInFlight = false;
   }
 
   function cleanupPage() {
+    restoreSeq += 1;
+    incomingRematchEpoch += 1;
     cleanupRematch();
+    unbindIncomingRematchSync();
     if (clockTimer !== null) {
       clearInterval(clockTimer);
       clockTimer = null;
@@ -87,6 +132,77 @@ async function main() {
     if (conn !== null) {
       conn.close();
       conn = null;
+    }
+  }
+
+  function ensureClockTimer() {
+    if (clockTimer === null) {
+      clockTimer = setInterval(() => clockTick(), 100);
+    }
+  }
+
+  function ensureConnection() {
+    if (conn !== null) return;
+    const myConn = connectGame(id, {
+      onMessage: (msg) => {
+        if (conn !== myConn) return;
+        onMessage(msg);
+      },
+      onStatus: (status) => {
+        if (conn !== myConn) return;
+        onStatus(status);
+      },
+    });
+    conn = myConn;
+  }
+
+  async function onPageShow(event) {
+    if (!event || !event.persisted) return;
+    const mySeq = ++restoreSeq;
+    restoring = true;
+    updateButtons();
+    boardRender();
+    ensureClockTimer();
+
+    try {
+      const fresh = await api('GET', '/games/' + id);
+      if (mySeq !== restoreSeq) return;
+      const nowMs = performance.now();
+      const prevVersion = state?.version ?? null;
+      restoring = false;
+      applyState(fresh, nowMs);
+      if (prevVersion !== null && fresh.version === prevVersion) {
+        updateButtons();
+        boardRender();
+        if (fresh.status !== 'active' && !endShown) scheduleEnd();
+      }
+      ensureConnection();
+      if (endShown && fresh.status === 'finished' && !isSpectator()) {
+        bindIncomingRematchSync();
+        refreshIncomingRematch();
+        if (rematchDone && !rematchInFlight && rematchPollTimer === null && rematchMsgRef) {
+          if (rematchExpiresAt > 0 && Date.now() > rematchExpiresAt) {
+            rematchDone = false;
+            rematchInFlight = false;
+            if (rematchBtnRef) rematchBtnRef.disabled = false;
+            rematchMsgRef.hidden = false;
+            rematchMsgRef.textContent = 'Время ожидания реванша истекло';
+          } else {
+            startRematchPoll(rematchMsgRef, rematchBtnRef);
+          }
+        }
+      }
+    } catch (e) {
+      if (mySeq !== restoreSeq) return;
+      if (e && (e.status === 401 || e.status === 403 || e.status === 404)) {
+        forbidden = true;
+        restoring = false;
+        updateButtons();
+        boardRender();
+      } else {
+        // Держим restoring=true до получения актуального state по WS.
+        ensureConnection();
+      }
     }
   }
 
@@ -215,16 +331,27 @@ async function main() {
         typeof nextServerTime !== 'number'
         || (typeof curServerTime === 'number' && nextServerTime < curServerTime)
       ) {
+        if (restoring) {
+          restoring = false;
+          updateButtons();
+          boardRender();
+        }
         return;
       }
       state = { ...state, clocks: s.clocks };
       receivedAt = receivedAtMs;
       pauseRemainMs = Math.max(0, (s.clocks?.paused_until_ms ?? 0) - (s.clocks?.server_time_ms ?? 0));
+      if (restoring) {
+        restoring = false;
+        updateButtons();
+        boardRender();
+      }
       clockTick();
       return;
     }
     const prevState = state;
     state = s;
+    restoring = false;
     receivedAt = receivedAtMs;
     pauseRemainMs = Math.max(0, (s.clocks?.paused_until_ms ?? 0) - (s.clocks?.server_time_ms ?? 0));
     const spectator = isSpectator();
@@ -425,6 +552,7 @@ async function main() {
           { label: 'Новая партия', kind: 'gold', onClick: () => { location.href = '/index.html'; } },
         ],
       });
+      document.querySelector('.modal')?.classList.add('game-end-modal');
       return;
     }
 
@@ -455,6 +583,11 @@ async function main() {
       body.appendChild(createUserSocialControls(oppLogin));
     }
 
+    if (!aborted) {
+      incomingRematchBox = h('div', { class: 'incoming-rematch', hidden: true });
+      body.appendChild(incomingRematchBox);
+    }
+
     const rematchMsg = h('p', { class: 'm-line rematch-status', hidden: true });
     body.appendChild(rematchMsg);
     rematchMsgRef = rematchMsg;
@@ -465,6 +598,7 @@ async function main() {
         kind: 'ghost',
         onClick: () => {
           cleanupRematch();
+          unbindIncomingRematchSync();
           location.href = '/index.html';
         },
       },
@@ -473,6 +607,7 @@ async function main() {
         kind: 'ghost',
         onClick: () => {
           cleanupRematch();
+          unbindIncomingRematchSync();
           location.href = '/index.html';
         },
       },
@@ -498,6 +633,175 @@ async function main() {
       body,
       actions,
     });
+    document.querySelector('.modal')?.classList.add('game-end-modal');
+
+    if (!aborted) {
+      bindIncomingRematchSync();
+      refreshIncomingRematch();
+    }
+  }
+
+  function renderIncomingRematch() {
+    if (!incomingRematchBox) return;
+    if (!incomingRematchInvite) {
+      incomingRematchRenderedKey = null;
+      incomingRematchBox.hidden = true;
+      clear(incomingRematchBox);
+      return;
+    }
+    const key = incomingRematchInvite.code + ':' + String(incomingRematchBusy);
+    if (incomingRematchRenderedKey === key && !incomingRematchBox.hidden) return;
+    incomingRematchRenderedKey = key;
+    clear(incomingRematchBox);
+    incomingRematchBox.hidden = false;
+
+    const acceptBtn = h('button', {
+      type: 'button',
+      class: 'btn btn-gold btn-sm incoming-rematch-accept',
+      disabled: incomingRematchBusy,
+    }, 'Принять реванш');
+    const declineBtn = h('button', {
+      type: 'button',
+      class: 'btn btn-ghost btn-sm incoming-rematch-decline',
+      disabled: incomingRematchBusy,
+    }, 'Отклонить');
+
+    acceptBtn.addEventListener('click', () => handleIncomingRematchAction('accept'));
+    declineBtn.addEventListener('click', () => handleIncomingRematchAction('decline'));
+
+    incomingRematchBox.append(
+      h('p', { class: 'm-line incoming-rematch-title' }, 'Соперник предлагает реванш'),
+      h('div', { class: 'incoming-rematch-actions' }, acceptBtn, declineBtn),
+    );
+  }
+
+  function resetIncomingRematchState() {
+    incomingRematchEpoch += 1;
+    incomingRematchBusy = false;
+    incomingRematchRefreshQueued = false;
+    incomingRematchExpiryCheckedKey = null;
+    clearIncomingRematchExpiry();
+    incomingRematchInvite = null;
+    renderIncomingRematch();
+  }
+
+  function setIncomingRematchInvite(invite) {
+    clearIncomingRematchExpiry();
+    incomingRematchInvite = invite;
+    renderIncomingRematch();
+    if (!invite || !invite.expires_at) {
+      incomingRematchExpiryCheckedKey = null;
+      return;
+    }
+    const expiresMs = Date.parse(invite.expires_at);
+    if (!Number.isFinite(expiresMs)) return;
+
+    const inviteKey = invite.code + '|' + String(invite.expires_at);
+    if (incomingRematchExpiryCheckedKey === inviteKey) {
+      return;
+    }
+
+    const rawDelay = expiresMs - Date.now();
+    if (rawDelay <= 0) {
+      // Клиентские часы спешат: сервер считает инвайт действующим.
+      // Не планируем циклический таймер; дальнейшая синхронизация идёт через события уведомлений.
+      incomingRematchExpiryCheckedKey = inviteKey;
+      return;
+    }
+
+    const delay = Math.min(rawDelay + 150, 2147483647);
+    incomingRematchExpiryTimer = setTimeout(() => {
+      incomingRematchExpiryTimer = null;
+      incomingRematchExpiryCheckedKey = inviteKey;
+      refreshIncomingRematch();
+    }, delay);
+  }
+
+  async function refreshIncomingRematch() {
+    if (!endShown || !incomingRematchBox || state === null || state.status !== 'finished' || isSpectator()) return;
+    if (incomingRematchBusy) return;
+    if (incomingRematchInFlight) {
+      incomingRematchRefreshQueued = true;
+      return;
+    }
+    const myEpoch = incomingRematchEpoch;
+    incomingRematchInFlight = true;
+    try {
+      const res = await api('GET', '/games/' + id + '/rematch/incoming', undefined, { redirectOn401: false });
+      if (incomingRematchBusy || myEpoch !== incomingRematchEpoch) return;
+      const invite = res && res.invite && typeof res.invite.code === 'string' ? res.invite : null;
+      setIncomingRematchInvite(invite);
+    } catch {
+      /* сохраняем текущее состояние до следующей синхронизации */
+    } finally {
+      incomingRematchInFlight = false;
+      if (incomingRematchRefreshQueued && !incomingRematchBusy) {
+        incomingRematchRefreshQueued = false;
+        refreshIncomingRematch();
+      }
+    }
+  }
+
+  async function handleIncomingRematchAction(action) {
+    if (incomingRematchBusy || !incomingRematchInvite) return;
+    const invite = incomingRematchInvite;
+    const code = invite.code;
+    const notifId = invite.notification_id ?? null;
+    incomingRematchEpoch += 1;
+    incomingRematchBusy = true;
+    renderIncomingRematch();
+
+    try {
+      if (action === 'accept') {
+        const res = await api('POST', '/invites/' + encodeURIComponent(code) + '/accept');
+        if (notifId !== null) {
+          const detail = commitNotificationAction(notifId, {
+            action_state: 'accepted',
+            allowed_actions: [],
+            game_id: res?.game_id ?? null,
+          });
+          window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', { detail }));
+        }
+        if (res && res.game_id) {
+          resetIncomingRematchState();
+          cleanupRematch();
+          unbindIncomingRematchSync();
+          location.href = '/game.html?id=' + encodeURIComponent(res.game_id);
+          return;
+        }
+      } else {
+        await api('POST', '/invites/' + encodeURIComponent(code) + '/decline');
+        if (notifId !== null) {
+          const detail = commitNotificationAction(notifId, {
+            action_state: 'declined',
+            allowed_actions: [],
+            game_id: null,
+          });
+          window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', { detail }));
+        }
+        resetIncomingRematchState();
+        toast('Реванш отклонён', 'info');
+        pollNotifications();
+        return;
+      }
+    } catch (e) {
+      toast(e?.message || 'Ошибка обработки реванша', 'error');
+      const terminalCodes = new Set([
+        'INVITE_NOT_FOUND', 'INVITE_EXPIRED', 'INVITE_DECLINED',
+        'INVITE_ALREADY_HANDLED', 'FORBIDDEN', 'USER_BANNED', 'CONTACT_BLOCKED',
+      ]);
+      if (e && terminalCodes.has(e.code)) {
+        resetIncomingRematchState();
+        pollNotifications();
+        refreshIncomingRematch();
+        return;
+      }
+      incomingRematchBusy = false;
+      renderIncomingRematch();
+      return;
+    }
+    incomingRematchBusy = false;
+    renderIncomingRematch();
   }
 
   // ---- рендер ----
@@ -610,14 +914,14 @@ async function main() {
   }
 
   function depClickable() {
-    if (viewing !== null || isSpectator()) return false;
+    if (viewing !== null || isSpectator() || restoring) return false;
     if ((state?.mode ?? 'dep') === 'classic') return false;
     if (state === null || mode !== 'idle' || busy || fxPending > 0 || forbidden) return false;
     return depBlockedReason() === null;
   }
 
   function actionClickable() {
-    return state !== null && !isSpectator() && state.status === 'active' && !busy && fxPending === 0 && !forbidden;
+    return state !== null && !isSpectator() && !restoring && state.status === 'active' && !busy && fxPending === 0 && !forbidden;
   }
 
   function queuedActionValid(expectedVersion, kind, extra) {
@@ -906,7 +1210,7 @@ async function main() {
 
   // ---- клики и перетаскивание на доске ----
   function interactionAllowed() {
-    if (state === null || forbidden || isSpectator()) return false;
+    if (state === null || forbidden || restoring || isSpectator()) return false;
     if (viewing !== null || mode !== 'idle') return false;
     if (state.status !== 'active') return false;
     if (state.turn !== state.you) return false;
@@ -918,7 +1222,7 @@ async function main() {
     if (viewing !== null) return false;
     if (isSpectator()) return false;
     if (mode !== 'idle') return false;
-    if (busy || fxPending > 0 || forbidden) return false;
+    if (busy || fxPending > 0 || forbidden || restoring) return false;
     if (state === null || state.status !== 'active') return false;
     if (state.turn !== state.you) return false;
     if (!square || typeof square !== 'string') return false;
@@ -1234,7 +1538,7 @@ async function main() {
     return;
   }
 
-  clockTimer = setInterval(() => clockTick(), 100);
+  ensureClockTimer();
   chat.load();
-  conn = connectGame(id, { onMessage, onStatus });
+  ensureConnection();
 }

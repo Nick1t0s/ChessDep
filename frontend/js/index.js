@@ -128,6 +128,8 @@ let friendPollInFlight = false;
 let inviteCountdown = null;
 let activeInviteCode = null;
 let activeInviteMode = 'dep';
+let activeInviteObj = null;
+let activeInviteCountdownEl = null;
 
 function searching() {
   return searchTimer !== null;
@@ -275,7 +277,65 @@ function onPageHide() {
   stopFriendTimers();
 }
 
+async function onPageShow(event) {
+  if (!event || !event.persisted) return;
+  try {
+    const freshActive = await api('GET', '/me/active-game');
+    activeGame = freshActive;
+    if (freshActive?.game_id) {
+      stopSearch(false);
+      stopFriendTimers();
+      goBackActive.setAttribute('href', '/game.html?id=' + encodeURIComponent(freshActive.game_id));
+      activeCard.hidden = false;
+      modeCard.hidden = true;
+      tcRow.hidden = true;
+      friendControls.hidden = true;
+      updateLobbyControlsState();
+      return;
+    }
+    activeCard.hidden = true;
+    modeCard.hidden = false;
+    updateLobbyControlsState();
+    if (onlineTcButtons.length === 0 && !isRestoringQueue) {
+      isRestoringQueue = true;
+      updateLobbyControlsState();
+      await initLobbyPlay();
+    }
+  } catch {
+    /* сохраняем текущее отображение при сетевой ошибке */
+  }
+
+  // Если были в поиске — не возвращаем автоматически, синхронизируем с сервером.
+  if (searching()) {
+    try {
+      const status = await api('GET', '/matchmaking/status');
+      if (status.status === 'matched' && status.game_id) {
+        stopSearch(false);
+        location.href = '/game.html?id=' + encodeURIComponent(status.game_id);
+        return;
+      }
+      if (status.status !== 'queued') {
+        stopSearch(false);
+      }
+    } catch {
+      stopSearch(false);
+    }
+  }
+
+  // Восстановление таймера и опроса действующего приглашения (не создавая новое).
+  if (activeInviteCode !== null && activeInviteObj !== null) {
+    const expires = Date.parse(activeInviteObj.expires_at);
+    if (!Number.isFinite(expires) || expires <= Date.now()) {
+      renderFriendIdle('Приглашение истекло');
+    } else {
+      startFriendInviteTimers(activeInviteObj);
+    }
+  }
+  updateLobbyControlsState();
+}
+
 window.addEventListener('pagehide', onPageHide);
+window.addEventListener('pageshow', onPageShow);
 
 function initOnlineControls(config) {
   for (const tc of config.time_controls ?? []) {
@@ -292,8 +352,16 @@ function initOnlineControls(config) {
         enterSearch(tc, chosenMode);
       } catch (e) {
         if (e.code === 'ALREADY_IN_GAME') {
-          const active = await api('GET', '/me/active-game');
-          if (active?.game_id) location.href = '/game.html?id=' + encodeURIComponent(active.game_id);
+          try {
+            const active = await api('GET', '/me/active-game');
+            if (active?.game_id) {
+              location.href = '/game.html?id=' + encodeURIComponent(active.game_id);
+              return;
+            }
+            toast('У вас уже есть активная партия, но её не удалось найти. Обновите страницу.', 'info');
+          } catch (activeErr) {
+            showError(activeErr);
+          }
         } else {
           showError(e);
         }
@@ -322,8 +390,16 @@ function initFriendControls(config) {
         renderFriendInvite(invite);
       } catch (e) {
         if (e.code === 'ALREADY_IN_GAME') {
-          const active = await api('GET', '/me/active-game');
-          if (active?.game_id) location.href = '/game.html?id=' + encodeURIComponent(active.game_id);
+          try {
+            const active = await api('GET', '/me/active-game');
+            if (active?.game_id) {
+              location.href = '/game.html?id=' + encodeURIComponent(active.game_id);
+              return;
+            }
+            toast('У вас уже есть активная партия, но её не удалось найти. Обновите страницу.', 'info');
+          } catch (activeErr) {
+            showError(activeErr);
+          }
         } else {
           showError(e);
         }
@@ -380,10 +456,45 @@ function stopFriendTimers() {
 function renderFriendIdle(message) {
   activeInviteCode = null;
   activeInviteMode = 'dep';
+  activeInviteObj = null;
+  activeInviteCountdownEl = null;
   stopFriendTimers();
   clear(friendStates);
   updateLobbyControlsState();
   if (message) friendStates.append(h('p', { class: 'note' }, message));
+}
+
+function startFriendInviteTimers(invite) {
+  stopFriendTimers();
+  const currentCode = invite.code;
+  const countdown = activeInviteCountdownEl;
+  friendPoll = setInterval(async () => {
+    if (activeInviteCode !== currentCode || friendPollInFlight || document.visibilityState !== 'visible') return;
+    friendPollInFlight = true;
+    try {
+      const active = await api('GET', '/me/active-game');
+      if (activeInviteCode !== currentCode) return;
+      if (active?.game_id) {
+        stopFriendTimers();
+        location.href = '/game.html?id=' + encodeURIComponent(active.game_id);
+      }
+    } catch {
+      /* продолжаем поллинг */
+    } finally {
+      friendPollInFlight = false;
+    }
+  }, 2000);
+
+  const expires = Date.parse(invite.expires_at);
+  if (countdown) countdown.textContent = 'истекает через ' + fmtRemaining(expires - Date.now());
+  inviteCountdown = setInterval(() => {
+    const left = expires - Date.now();
+    if (left <= 0) {
+      renderFriendIdle('Приглашение истекло');
+      return;
+    }
+    if (countdown) countdown.textContent = 'истекает через ' + fmtRemaining(left);
+  }, 1000);
 }
 
 function renderFriendInvite(invite) {
@@ -393,6 +504,7 @@ function renderFriendInvite(invite) {
   const currentCode = invite.code;
   activeInviteCode = currentCode;
   activeInviteMode = invite.mode || getSelectedMode();
+  activeInviteObj = invite;
   updateLobbyControlsState();
 
   const preselectedFriendId = new URLSearchParams(location.search).get('friend');
@@ -448,33 +560,8 @@ function renderFriendInvite(invite) {
     }
   });
 
-  friendPoll = setInterval(async () => {
-    if (activeInviteCode !== currentCode || friendPollInFlight || document.visibilityState !== 'visible') return;
-    friendPollInFlight = true;
-    try {
-      const active = await api('GET', '/me/active-game');
-      if (activeInviteCode !== currentCode) return;
-      if (active?.game_id) {
-        stopFriendTimers();
-        location.href = '/game.html?id=' + encodeURIComponent(active.game_id);
-      }
-    } catch {
-      /* продолжаем поллинг */
-    } finally {
-      friendPollInFlight = false;
-    }
-  }, 2000);
-
-  const expires = Date.parse(invite.expires_at);
-  countdown.textContent = 'истекает через ' + fmtRemaining(expires - Date.now());
-  inviteCountdown = setInterval(() => {
-    const left = expires - Date.now();
-    if (left <= 0) {
-      renderFriendIdle('Приглашение истекло');
-      return;
-    }
-    countdown.textContent = 'истекает через ' + fmtRemaining(left);
-  }, 1000);
+  activeInviteCountdownEl = countdown;
+  startFriendInviteTimers(invite);
 
   // Quick friend invite section
   const sentFriendIds = new Set();

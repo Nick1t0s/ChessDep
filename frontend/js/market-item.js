@@ -15,6 +15,7 @@ const params = new URLSearchParams(location.search);
 const caseParam = params.get('case');
 const defParam = params.get('def');
 let buyBusy = false;
+const purchasedListingIds = new Set();
 
 if (caseParam !== null && /^\d+$/.test(caseParam)) {
   await loadPage('cases/' + caseParam);
@@ -31,8 +32,10 @@ async function loadPage(path) {
   try {
     const data = await api('GET', '/market/' + path);
     render(data);
+    return true;
   } catch (e) {
     toast(e.message, 'error');
+    return false;
   }
 }
 
@@ -76,7 +79,8 @@ function listingsTable(listings, isCase = false) {
   for (const l of listings) {
     const btnTd = h('td');
     if (me !== null && !l.mine) {
-      const buyBtn = h('button', { type: 'button', class: 'btn btn-gold btn-sm' }, 'Купить');
+      const sold = purchasedListingIds.has(l.id);
+      const buyBtn = h('button', { type: 'button', class: 'btn btn-gold btn-sm', disabled: sold }, sold ? 'Куплено' : 'Купить');
       buyBtn.addEventListener('click', () => buyListing(l, buyBtn));
       btnTd.appendChild(buyBtn);
     }
@@ -126,22 +130,41 @@ function salesTable(sales) {
 }
 
 async function buyListing(l, btn) {
-  if (buyBusy || (btn && btn.disabled)) return;
+  if (buyBusy || purchasedListingIds.has(l.id) || (btn && btn.disabled)) return;
   buyBusy = true;
   if (btn) btn.disabled = true;
+  let purchased = false;
   try {
     const name = l.item.kind === 'case' ? l.item.case.name : l.item.def.name;
     const ok = await confirmModal('Покупка', name + ' за ' + fmtCrystals(l.price), 'Купить', 'gold');
     if (!ok) return;
-    await api('POST', '/market/listings/' + String(l.id) + '/buy');
+    try {
+      await api('POST', '/market/listings/' + String(l.id) + '/buy');
+    } catch (e) {
+      toast(e.message, 'error');
+      return;
+    }
+    purchased = true;
+    purchasedListingIds.add(l.id);
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Куплено';
+    }
     toast('Куплено', 'success');
-    const fresh = await api('GET', '/me');
-    setBalance(fresh.balance);
-    await reload();
-  } catch (e) {
-    toast(e.message, 'error');
+
+    try {
+      const fresh = await api('GET', '/me');
+      setBalance(fresh.balance);
+    } catch {
+      toast('Покупка выполнена, но не удалось обновить баланс', 'info');
+    }
+
+    const refreshed = await reload();
+    if (!refreshed) {
+      toast('Покупка выполнена, но не удалось обновить список лотов', 'info');
+    }
   } finally {
     buyBusy = false;
-    if (btn) btn.disabled = false;
+    if (btn && !purchased && !purchasedListingIds.has(l.id)) btn.disabled = false;
   }
 }

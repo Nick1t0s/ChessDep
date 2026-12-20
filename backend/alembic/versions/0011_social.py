@@ -1,7 +1,7 @@
 """social: friendships, notifications, invite_deliveries
 
 Revision ID: 0011
-Revises: 0005
+Revises: 0010
 Create Date: 2026-11-12
 
 """

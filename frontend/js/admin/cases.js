@@ -453,34 +453,52 @@ function openManualDropsModal(root, cs, defs, retiredSetCodes) {
 
   const inputs = [];
   const bodies = [];
-  let curSet = null;
-  let curColl = null;
-  let tbody = null;
+  const setGroups = new Map();
   for (const def of list) {
-    const setName = def.set.name;
-    if (setName !== curSet) {
-      curSet = setName;
-      curColl = null;
-      tbody = h('tbody', {},
-        h('tr', {}, h('td', {}, setName)),
-      );
-      bodies.push(tbody);
+    const setKey = def.set.code;
+    let group = setGroups.get(setKey);
+    if (!group) {
+      group = { setName: def.set.name, collections: new Map(), boards: [] };
+      setGroups.set(setKey, group);
     }
-    const collName = def.collection ? def.collection.name : 'Доски';
-    if (collName !== curColl) {
-      curColl = collName;
-      tbody.appendChild(h('tr', { class: 'admin-muted' }, h('td', {}, collName)));
+    if (def.collection) {
+      const collKey = def.collection.code;
+      let coll = group.collections.get(collKey);
+      if (!coll) {
+        coll = { name: def.collection.name, defs: [] };
+        group.collections.set(collKey, coll);
+      }
+      coll.defs.push(def);
+    } else {
+      group.boards.push(def);
     }
-    const input = h('input', {
-      type: 'number', min: 0, step: 1,
-      value: weightByDef.get(def.id) || 0,
-      name: 'weight-' + String(def.id),
-    });
-    inputs.push({ def, input });
-    tbody.appendChild(h('tr', {},
-      h('td', {}, def.name),
-      h('td', {}, input),
-    ));
+  }
+
+  for (const group of setGroups.values()) {
+    const tbody = h('tbody', {},
+      h('tr', {}, h('td', {}, group.setName)),
+    );
+    bodies.push(tbody);
+    const appendGroupRows = (headerName, groupDefs) => {
+      if (groupDefs.length === 0) return;
+      tbody.appendChild(h('tr', { class: 'admin-muted' }, h('td', {}, headerName)));
+      for (const def of groupDefs) {
+        const input = h('input', {
+          type: 'number', min: 0, step: 1,
+          value: weightByDef.get(def.id) || 0,
+          name: 'weight-' + String(def.id),
+        });
+        inputs.push({ def, input });
+        tbody.appendChild(h('tr', {},
+          h('td', {}, def.name),
+          h('td', {}, input),
+        ));
+      }
+    };
+    for (const coll of group.collections.values()) {
+      appendGroupRows(coll.name, coll.defs);
+    }
+    appendGroupRows('Доски', group.boards);
   }
 
   const body = h('form', { class: 'admin-form', onSubmit: (e) => e.preventDefault() },

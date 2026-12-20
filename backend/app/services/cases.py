@@ -1,3 +1,4 @@
+import math
 from datetime import datetime
 
 from sqlalchemy import or_, select, update
@@ -22,6 +23,12 @@ from app.services.rolls import get_rng, record_roll
 
 _CASE_NOT_FOUND = AppError(404, "CASE_NOT_FOUND", "Кейс не найден")
 _CASE_NOT_AVAILABLE = AppError(400, "CASE_NOT_AVAILABLE", "Кейс сейчас не продаётся")
+_INT32_MAX = 2_147_483_647
+AUTO_WEIGHTS_UNREPRESENTABLE = AppError(
+    400,
+    "AUTO_WEIGHTS_UNREPRESENTABLE",
+    "Невозможно точно представить пропорциональные веса в пределах int32",
+)
 
 STRIP_LENGTH = 60
 WIN_INDEX_MIN = 45
@@ -31,25 +38,44 @@ WIN_INDEX_RANGE = 10
 def auto_weights(
     item_defs: list[ItemDef], rarity_weights: dict[str, int]
 ) -> dict[int, int]:
-    """Вес каждого скина = rarity_weights[r] * 1000 // n (n — число скинов редкости r)."""
+    """Вес каждого скина: прежняя формула, а при потере/переполнении — точное целочисленное масштабирование."""
     by_rarity: dict[str, int] = {}
     for d in item_defs:
         by_rarity[d.rarity] = by_rarity.get(d.rarity, 0) + 1
-    share: dict[str, int] = {}
+
+    positive: list[tuple[str, int, int]] = []
     for rarity, count in by_rarity.items():
         base = int(rarity_weights.get(rarity, 0))
+        if base > 0:
+            positive.append((rarity, base, count))
+    if not positive:
+        return {}
+
+    # Сохраняем побитово прежнюю формулу там, где ни одна положительная редкость
+    # не теряется и не превышает int32.
+    legacy: dict[str, int] = {}
+    legacy_ok = True
+    for rarity, base, count in positive:
         weight = base * 1000 // count
-        if weight > 0:
-            share[rarity] = weight
-    max_w = max(share.values(), default=0)
-    if max_w > 2_147_483_647:
-        for r in list(share):
-            share[r] = max(1, (share[r] * 2_147_483_647) // max_w)
-    weights: dict[int, int] = {}
-    for d in item_defs:
-        if d.rarity in share:
-            weights[d.id] = share[d.rarity]
-    return weights
+        if weight <= 0 or weight > _INT32_MAX:
+            legacy_ok = False
+            break
+        legacy[rarity] = weight
+    if legacy_ok:
+        return {d.id: legacy[d.rarity] for d in item_defs if d.rarity in legacy}
+
+    # Точный рациональный расчёт без float: (base_r / count_r) -> минимальные целые веса.
+    fractions: list[tuple[str, int, int]] = []
+    for rarity, base, count in positive:
+        g = math.gcd(base, count)
+        fractions.append((rarity, base // g, count // g))
+    common_den = math.lcm(*(den for _, _, den in fractions))
+    raw = {rarity: num * (common_den // den) for rarity, num, den in fractions}
+    common_gcd = math.gcd(*raw.values())
+    exact = {rarity: val // common_gcd for rarity, val in raw.items()}
+    if max(exact.values()) > _INT32_MAX:
+        raise AUTO_WEIGHTS_UNREPRESENTABLE
+    return {d.id: exact[d.rarity] for d in item_defs if d.rarity in exact}
 
 
 def weighted_pick(drops: list[CaseDrop], r: float) -> CaseDrop:

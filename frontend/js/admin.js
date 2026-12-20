@@ -2,7 +2,7 @@ import { h, clear } from './dom.js';
 import { initLayout } from './layout.js';
 import { toast } from './toast.js';
 
-const me = await initLayout({ auth: 'required', active: '' });
+const me = await initLayout({ auth: 'required', active: 'admin' });
 
 const main = h('main', { class: 'wrap-wide admin' });
 document.body.appendChild(main);

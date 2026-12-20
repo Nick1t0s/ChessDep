@@ -114,6 +114,36 @@ function renderInto(container, item, onUpdate) {
   }
 }
 
+const STALE_ACTION_ERROR_CODES = new Set([
+  'ACTION_NOT_ALLOWED',
+  'INVITE_NOT_FOUND',
+  'INVITE_EXPIRED',
+  'INVITE_DECLINED',
+  'INVITE_ALREADY_HANDLED',
+  'INVALID_INVITE',
+  'REQUEST_NOT_FOUND',
+  'ALREADY_FRIENDS',
+  'USER_BANNED',
+  'CONTACT_BLOCKED',
+  'FORBIDDEN',
+  'NOTIFICATION_NOT_FOUND',
+]);
+
+async function refreshSingleNotification(item) {
+  const beforeId = Number(item.id) + 1;
+  if (!Number.isSafeInteger(beforeId) || beforeId < 1) return null;
+  const res = await api(
+    'GET',
+    `/notifications?before_id=${encodeURIComponent(beforeId)}&limit=1`,
+    undefined,
+    { redirectOn401: false },
+  );
+  const found = (res && Array.isArray(res.items))
+    ? res.items.find((it) => it && it.id === item.id) || null
+    : null;
+  return { found, unread_count: res?.unread_count };
+}
+
 async function handleAction(container, item, action, onUpdate) {
   if (isNotificationBusy(item.id)) return;
   registerNotificationItem(item);
@@ -158,6 +188,48 @@ async function handleAction(container, item, action, onUpdate) {
     renderInto(container, item, onUpdate);
   } catch (err) {
     toast((err && err.message) || 'Ошибка обработки действия', 'error');
+    if (err && STALE_ACTION_ERROR_CODES.has(err.code)) {
+      try {
+        const refreshed = await refreshSingleNotification(item);
+        const fresh = refreshed?.found || null;
+        if (fresh) {
+          item.read = Boolean(fresh.read);
+          item.action_state = fresh.action_state ?? null;
+          item.allowed_actions = Array.isArray(fresh.allowed_actions) ? [...fresh.allowed_actions] : [];
+          item.game_id = fresh.game_id ?? null;
+          let detail;
+          if (fresh.read) {
+            detail = commitNotificationAction(fresh, {
+              action_state: item.action_state,
+              allowed_actions: item.allowed_actions,
+              game_id: item.game_id,
+              serverCount: typeof refreshed.unread_count === 'number' ? refreshed.unread_count : undefined,
+            });
+          } else {
+            registerNotificationItem(fresh);
+            detail = {
+              itemId: fresh.id,
+              read: false,
+              action_state: item.action_state,
+              allowed_actions: [...item.allowed_actions],
+              game_id: item.game_id,
+              count: typeof refreshed.unread_count === 'number' ? refreshed.unread_count : undefined,
+            };
+          }
+          if (typeof onUpdate === 'function') {
+            onUpdate(null, item, { wasUnread: false, nextCount: detail.count });
+          }
+          window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', { detail }));
+          renderInto(container, item, onUpdate);
+        } else {
+          for (const b of btns) b.setAttribute('data-stale-disabled', 'true');
+        }
+      } catch {
+        // Не выдумываем окончательный статус при ошибке обновления; кнопки оставляем заблокированными.
+        for (const b of btns) b.setAttribute('data-stale-disabled', 'true');
+      }
+      return;
+    }
     for (const b of btns) b.disabled = false;
   } finally {
     setNotificationBusy(item.id, 'action', false);

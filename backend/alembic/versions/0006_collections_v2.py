@@ -101,6 +101,26 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    conn = op.get_bind()
+    non_empty = []
+    for table in (
+        "item_transfers",
+        "market_listings",
+        "loadouts",
+        "inventory_items",
+        "case_drops",
+        "cases",
+        "item_defs",
+        "collections",
+    ):
+        count = conn.execute(sa.text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
+        if count:
+            non_empty.append(f"{table}={count}")
+    if non_empty:
+        raise RuntimeError(
+            "Откат миграции 0006 запрещён: таблицы содержат данные, которые будут уничтожены "
+            f"({', '.join(non_empty)}). Используйте восстановление из резервной копии."
+        )
     for table in (
         "item_transfers",
         "market_listings",

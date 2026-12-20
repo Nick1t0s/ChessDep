@@ -73,11 +73,23 @@ async function reload() {
   }
 }
 
+function startLiveTimer() {
+  if (liveTimer === null) {
+    liveTimer = setInterval(reload, 10000);
+  }
+}
+
 await reload();
-liveTimer = setInterval(reload, 10000);
+startLiveTimer();
 window.addEventListener('pagehide', () => {
   if (liveTimer !== null) {
     clearInterval(liveTimer);
     liveTimer = null;
+  }
+});
+window.addEventListener('pageshow', (e) => {
+  if (e && e.persisted) {
+    reload();
+    startLiveTimer();
   }
 });

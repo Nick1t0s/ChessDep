@@ -592,7 +592,7 @@ async def _match_pair(
                     for user_id in (a, b)
                     if not await loadout_complete(db2, int(user_id))
                 }
-            for user_id, ticket in ((a, a_ticket), (b, b_ticket)):
+            for user_id, ticket in ((b, b_ticket), (a, a_ticket)):
                 if int(user_id) in incomplete:
                     await _delete_ticket(int(user_id), ticket)
                 else:
@@ -600,7 +600,7 @@ async def _match_pair(
             return True
         if isinstance(exc, AppError) and exc.code == "USER_BANNED":
             banned = await _banned_ids([int(a), int(b)])
-            for user_id, ticket in ((a, a_ticket), (b, b_ticket)):
+            for user_id, ticket in ((b, b_ticket), (a, a_ticket)):
                 if int(user_id) in banned:
                     await _delete_ticket(int(user_id), ticket)
                 else:
@@ -614,7 +614,7 @@ async def _match_pair(
         # Откат уже произошёл.
         # Кто-то из пары уже в партии.
         in_game = await _in_game_ids([int(a), int(b)])
-        for user_id, ticket in ((a, a_ticket), (b, b_ticket)):
+        for user_id, ticket in ((b, b_ticket), (a, a_ticket)):
             if int(user_id) in in_game:
                 await _delete_ticket(int(user_id), ticket)
             else:

@@ -412,6 +412,8 @@ async def create_case(db: AsyncSession, admin: User, body: CaseCreateIn) -> Case
             raise SET_NOT_FOUND
         if item_set.is_base:
             raise SET_IS_BASE
+        if item_set.status == "retired":
+            raise DROP_ITEM_NOT_AVAILABLE
     elif body.kind == "collection":
         collection = await db.get(Collection, body.collection_id)
         if collection is None:
@@ -419,6 +421,8 @@ async def create_case(db: AsyncSession, admin: User, body: CaseCreateIn) -> Case
         item_set = await db.get(ItemSet, collection.set_id)
         if item_set is None or item_set.is_base:
             raise SET_IS_BASE
+        if item_set.status == "retired":
+            raise DROP_ITEM_NOT_AVAILABLE
     case = Case(
         code=body.code,
         name=body.name,

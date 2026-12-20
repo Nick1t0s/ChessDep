@@ -391,7 +391,7 @@ function onNotificationBusy(event) {
   );
   for (const card of cards) {
     const btns = card.querySelectorAll('button');
-    for (const b of btns) b.disabled = Boolean(busy);
+    for (const b of btns) b.disabled = Boolean(busy) || b.getAttribute('data-stale-disabled') === 'true';
   }
 }
 
@@ -440,9 +440,76 @@ function onNotificationsUpdated(event) {
   }
 }
 
+function itemSignature(item) {
+  const allowed = Array.isArray(item.allowed_actions) ? item.allowed_actions.join(',') : '';
+  const gameId = item.game_id || (item.data && item.data.game_id) || '';
+  return JSON.stringify([
+    item.id,
+    Boolean(item.read),
+    item.kind || '',
+    item.title || '',
+    item.body || '',
+    item.href || '',
+    item.created_at || '',
+    item.action_state || '',
+    allowed,
+    gameId,
+  ]);
+}
+
+function patchListInPlace(nextItems, prevSignatures) {
+  if (!listContainer) return;
+  if (nextItems.length === 0) {
+    clear(listContainer);
+    emptyState.removeAttribute('hidden');
+    updateHeaderState();
+    return;
+  }
+
+  emptyState.setAttribute('hidden', 'hidden');
+
+  const existingNodes = new Map();
+  for (const child of Array.from(listContainer.children)) {
+    const idAttr = child.getAttribute('data-notif-id');
+    if (idAttr !== null) existingNodes.set(idAttr, child);
+  }
+
+  const desiredNodes = [];
+  for (const it of nextItems) {
+    const idStr = String(it.id);
+    const existing = existingNodes.get(idStr);
+    const nextSig = itemSignature(it);
+    if (existing && prevSignatures.get(it.id) === nextSig) {
+      existingNodes.delete(idStr);
+      desiredNodes.push(existing);
+    } else {
+      const freshNode = renderNotificationItem(it);
+      if (existing) {
+        existing.replaceWith(freshNode);
+        existingNodes.delete(idStr);
+      }
+      desiredNodes.push(freshNode);
+    }
+  }
+
+  for (const stale of existingNodes.values()) {
+    stale.remove();
+  }
+
+  for (let i = 0; i < desiredNodes.length; i += 1) {
+    const node = desiredNodes[i];
+    if (listContainer.children[i] !== node) {
+      listContainer.insertBefore(node, listContainer.children[i] || null);
+    }
+  }
+
+  updateHeaderState();
+}
+
 function onNotificationsPolled(event) {
   if (initialLoading || loadingMore || isReadAllBusy() || initialLoadFailed) return;
   if (event.detail?.rev !== undefined && event.detail.rev !== getMutationRev()) return;
+  const prevSignatures = new Map(items.map((item) => [item.id, itemSignature(item)]));
   const fresh = (event.detail.items || []).map((it) => applyLocalOverrides(it));
   const byId = new Map(items.map((item) => [item.id, applyLocalOverrides(item)]));
   for (const item of fresh) {
@@ -450,9 +517,10 @@ function onNotificationsPolled(event) {
       byId.set(item.id, item);
     }
   }
-  items = [...byId.values()].sort((a, b) => b.id - a.id);
+  const nextItems = [...byId.values()].sort((a, b) => b.id - a.id);
+  items = nextItems;
   unreadCount = getUnreadCount();
-  renderList();
+  patchListInPlace(nextItems, prevSignatures);
 }
 
 let syncBound = false;

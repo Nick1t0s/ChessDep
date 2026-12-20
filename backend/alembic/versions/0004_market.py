@@ -134,6 +134,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    conn = op.get_bind()
+    market_ledger = conn.execute(
+        sa.text("SELECT COUNT(*) FROM ledger WHERE reason IN ('market_buy', 'market_sale')")
+    ).scalar_one()
+    listings_count = conn.execute(sa.text("SELECT COUNT(*) FROM market_listings")).scalar_one()
+    transfers_count = conn.execute(sa.text("SELECT COUNT(*) FROM item_transfers")).scalar_one()
+    if market_ledger or listings_count or transfers_count:
+        raise RuntimeError(
+            "Откат миграции 0004 запрещён: обнаружены невосстановимые данные рынка "
+            f"(ledger market_buy/market_sale: {market_ledger}, market_listings: {listings_count}, "
+            f"item_transfers: {transfers_count}). Используйте восстановление из резервной копии."
+        )
     op.drop_index(
         "ix_item_transfers_from_user_id_kind_created_at", table_name="item_transfers"
     )

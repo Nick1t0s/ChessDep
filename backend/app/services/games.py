@@ -51,7 +51,7 @@ _DEP_ENGINE_MESSAGES = {
 
 _NOT_YOUR_TURN = AppError(400, "NOT_YOUR_TURN", "Сейчас не ваш ход")
 _NOT_ACTIVE = AppError(400, "GAME_NOT_ACTIVE", "Партия не активна")
-_TIME_EXPIRED = AppError(400, "TIME_EXPIRED", "Ваше время вышло, дождитесь результата")
+_TIME_EXPIRED = AppError(400, "TIME_EXPIRED", "Время одного из игроков вышло, дождитесь результата")
 _VERSION_CONFLICT = AppError(409, "VERSION_CONFLICT", "Партия изменилась, обновите её")
 _ALREADY_IN_GAME = AppError(409, "ALREADY_IN_GAME", "У вас уже есть активная партия")
 
@@ -415,14 +415,21 @@ async def do_dep(
 
 
 def _settle_active_clock(game: Game, now: datetime) -> None:
-    if game.status == "active" and game.clock_running:
-        turn = turn_color(game)
-        left = remaining_ms(game, turn, now)
-        if turn == "white":
-            game.white_ms = left
-        else:
-            game.black_ms = left
-        game.clock_running = False
+    if game.status != "active":
+        return
+    # Для старых активных партий (clock_running=False) всё равно списываем прошедшее время,
+    # но сдвиг turn_started_at = now исключает повторное списание при повторном вызове.
+    if not game.clock_running and game.turn_started_at >= now:
+        return
+    turn = turn_color(game)
+    left = remaining_ms(game, turn, now)
+    if turn == "white":
+        game.white_ms = left
+    else:
+        game.black_ms = left
+    if game.turn_started_at < now:
+        game.turn_started_at = now
+    game.clock_running = False
 
 
 async def forfeit(db: AsyncSession, game: Game, color: str, now: datetime) -> GameOver | None:

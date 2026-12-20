@@ -3,7 +3,7 @@ server {
     server_tokens off;
     location / {
         ${HTTP_HOST_CHECK}
-        return 301 https://${REDIRECT_HOST}:${HTTPS_PORT}$request_uri;
+        return 301 ${REDIRECT_TARGET};
     }
 }
 server {

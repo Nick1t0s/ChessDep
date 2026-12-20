@@ -79,6 +79,7 @@ let feedSeq = 0;
 let mineSeq = 0;
 let feedLoading = false;
 let buyBusy = false;
+const purchasedListingIds = new Set();
 
 setView('feed');
 
@@ -96,7 +97,7 @@ async function loadFeed() {
   if (pieceSel.value) params.set('piece_type', pieceSel.value);
   try {
     const out = await api('GET', '/market?' + params.toString());
-    if (seq !== feedSeq) return;
+    if (seq !== feedSeq) return true;
     total = out.total;
     const pages = Math.max(1, Math.ceil(total / 20));
     if (page > pages) {
@@ -108,8 +109,10 @@ async function loadFeed() {
     for (const l of out.items) {
       feedGrid.appendChild(lotCard(l));
     }
+    return true;
   } catch (e) {
     if (seq === feedSeq) toast(e.message, 'error');
+    return false;
   } finally {
     if (seq === feedSeq) {
       feedLoading = false;
@@ -124,7 +127,8 @@ function lotCard(l) {
     h('span', { class: 'mk-seller' }, l.seller_login),
   );
   if (me !== null && !l.mine) {
-    const buyBtn = h('button', { type: 'button', class: 'btn btn-gold btn-sm' }, 'Купить');
+    const sold = purchasedListingIds.has(l.id);
+    const buyBtn = h('button', { type: 'button', class: 'btn btn-gold btn-sm', disabled: sold }, sold ? 'Куплено' : 'Купить');
     buyBtn.addEventListener('click', () => buyListing(l, buyBtn));
     row.appendChild(buyBtn);
   }
@@ -163,23 +167,42 @@ function renderPager() {
 }
 
 async function buyListing(l, btn) {
-  if (buyBusy || (btn && btn.disabled)) return;
+  if (buyBusy || purchasedListingIds.has(l.id) || (btn && btn.disabled)) return;
   buyBusy = true;
   if (btn) btn.disabled = true;
+  let purchased = false;
   try {
     const name = l.item.kind === 'case' ? l.item.case.name : l.item.def.name;
     const ok = await confirmModal('Покупка', name + ' за ' + fmtCrystals(l.price), 'Купить', 'gold');
     if (!ok) return;
-    await api('POST', '/market/listings/' + String(l.id) + '/buy');
+    try {
+      await api('POST', '/market/listings/' + String(l.id) + '/buy');
+    } catch (e) {
+      toast(e.message, 'error');
+      return;
+    }
+    purchased = true;
+    purchasedListingIds.add(l.id);
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Куплено';
+    }
     toast('Куплено', 'success');
-    const fresh = await api('GET', '/me');
-    setBalance(fresh.balance);
-    await loadFeed();
-  } catch (e) {
-    toast(e.message, 'error');
+
+    try {
+      const fresh = await api('GET', '/me');
+      setBalance(fresh.balance);
+    } catch {
+      toast('Покупка выполнена, но не удалось обновить баланс', 'info');
+    }
+
+    const refreshed = await loadFeed();
+    if (!refreshed) {
+      toast('Покупка выполнена, но не удалось обновить список лотов', 'info');
+    }
   } finally {
     buyBusy = false;
-    if (btn) btn.disabled = false;
+    if (btn && !purchased && !purchasedListingIds.has(l.id)) btn.disabled = false;
   }
 }
 

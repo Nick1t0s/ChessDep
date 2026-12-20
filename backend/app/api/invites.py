@@ -5,8 +5,8 @@ from typing import Annotated
 import app.core.clock as clock
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import bindparam, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user
@@ -16,6 +16,7 @@ from app.db import get_db
 from app.models import ActivePlayer, Invite, User
 from app.models.social import InviteDelivery, Notification
 from app.schemas.games import TimeControlIn
+from app.services.economy import lock_user_lifecycle
 from app.services.friends import _lock_user_pair, require_friend
 from app.services.items import ensure_loadout_complete
 from app.services.notifications import notify
@@ -41,6 +42,10 @@ class SendInviteIn(BaseModel):
 @router.post("/invites")
 async def create_invite(body: TimeControlIn, user: UserDep, db: DbDep) -> dict:
     await hit(f"rl:invite:create:{user.id}", limit=20, window_s=60)
+    await lock_user_lifecycle(db, user.id)
+    fresh_banned = await db.scalar(select(User.is_banned).where(User.id == user.id))
+    if fresh_banned is None or fresh_banned:
+        raise AppError(403, "USER_BANNED", "Аккаунт заблокирован")
     now = clock.now()
     time_controls = await get_setting(db, "time_controls")
     if body.time_control not in time_controls:
@@ -174,19 +179,44 @@ async def cancel_invite(code: str, user: UserDep, db: DbDep) -> None:
         raise AppError(404, "INVITE_NOT_FOUND", "Инвайт не найден")
     if invite.game_id is not None:
         raise AppError(400, "INVITE_EXPIRED", "Инвайт недействителен")
+    # Фиксируем получателей со статусом declined до ON DELETE CASCADE (под блокировкой Invite FOR UPDATE).
+    declined_recipient_ids = list(
+        (
+            await db.scalars(
+                select(InviteDelivery.recipient_id).where(
+                    InviteDelivery.code == code,
+                    InviteDelivery.status == "declined",
+                )
+            )
+        ).all()
+    )
     # Сначала удаляем инвайт и сбрасываем flush, чтобы ON DELETE CASCADE заблокировал
     # InviteDelivery ДО блокировки Notification (единый порядок блокировок с block_user).
     await db.delete(invite)
     await db.flush()
+    notif_match = or_(
+        Notification.href == f"/invite.html?code={code}",
+        Notification.href.like(f"%code={code}%"),
+        Notification.data["invite_code"].astext == code,
+    )
+    if declined_recipient_ids:
+        await db.execute(
+            update(Notification)
+            .where(
+                Notification.kind == "match_invite",
+                Notification.user_id.in_(declined_recipient_ids),
+                notif_match,
+            )
+            .values(
+                read=True,
+                data=Notification.data.op("||")(
+                    bindparam("declined_patch", {"invite_status": "declined"}, type_=JSONB)
+                ),
+            )
+        )
     await db.execute(
         update(Notification)
         .where(Notification.kind == "match_invite", Notification.read.is_(False))
-        .where(
-            or_(
-                Notification.href == f"/invite.html?code={code}",
-                Notification.href.like(f"%code={code}%"),
-                Notification.data["invite_code"].astext == code,
-            )
-        )
+        .where(notif_match)
         .values(read=True)
     )

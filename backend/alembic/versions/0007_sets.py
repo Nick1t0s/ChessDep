@@ -318,6 +318,27 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    conn = op.get_bind()
+    non_empty = []
+    for table in ("daily_reward_pool", *_TABLES_TO_CLEAR, "item_sets"):
+        count = conn.execute(sa.text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
+        if count:
+            non_empty.append(f"{table}={count}")
+    daily_rolls = conn.execute(
+        sa.text("SELECT COUNT(*) FROM rolls WHERE kind = 'daily_reward'")
+    ).scalar_one()
+    if daily_rolls:
+        non_empty.append(f"rolls(daily_reward)={daily_rolls}")
+    daily_users = conn.execute(
+        sa.text("SELECT COUNT(*) FROM users WHERE last_daily_reward_on IS NOT NULL")
+    ).scalar_one()
+    if daily_users:
+        non_empty.append(f"users(last_daily_reward_on)={daily_users}")
+    if non_empty:
+        raise RuntimeError(
+            "Откат миграции 0007 запрещён: таблицы содержат данные, которые будут уничтожены "
+            f"({', '.join(non_empty)}). Используйте восстановление из резервной копии."
+        )
     op.execute(sa.text("DELETE FROM daily_reward_pool"))
     for table in _TABLES_TO_CLEAR:
         op.execute(sa.text(f"DELETE FROM {table}"))
@@ -384,12 +405,6 @@ def downgrade() -> None:
     op.alter_column("inventory_items", "wear", existing_type=sa.REAL(), nullable=False)
 
     op.drop_constraint(op.f("ck_cases_status_whitelist"), "cases", type_="check")
-    op.execute(
-        sa.text(
-            "UPDATE cases SET status = CASE WHEN status = 'on_sale' THEN 'active' "
-            "WHEN status = 'off_sale' THEN 'closed' ELSE status END"
-        )
-    )
     op.create_check_constraint(
         op.f("ck_cases_status_whitelist"),
         "cases",

@@ -145,7 +145,7 @@ function onExternalBusy(ev) {
   const btns = popoverEl.querySelectorAll(
     `.notif-actions[data-notif-id="${CSS.escape(String(itemId))}"] button`
   );
-  for (const b of btns) b.disabled = Boolean(busy);
+  for (const b of btns) b.disabled = Boolean(busy) || b.getAttribute('data-stale-disabled') === 'true';
 }
 
 function onExternalSync(ev) {
@@ -389,10 +389,10 @@ async function onMarkAllRead() {
   }
 }
 
-export async function pollNotifications() {
+export async function pollNotifications({ skipIfInFlight = false } = {}) {
   if (document.visibilityState !== 'visible') return;
   if (inFlight) {
-    pendingRepoll = true;
+    if (!skipIfInFlight) pendingRepoll = true;
     return;
   }
 
@@ -496,23 +496,22 @@ export function startPolling() {
 
 window.addEventListener('pageshow', (e) => {
   if (e && e.persisted && bellBtn) {
-    startPolling();
     window.addEventListener('chessdep:notifications-updated', onExternalSync);
     window.addEventListener('chessdep:notifications-busy', onExternalBusy);
     window.addEventListener('chessdep:notifications-read-all-busy', onExternalReadAllBusy);
-    pollNotifications();
+    startPolling();
   }
 });
 
 function onFocusRefresh() {
   if (document.visibilityState === 'visible') {
-    pollNotifications();
+    pollNotifications({ skipIfInFlight: true });
   }
 }
 
 function onVisibilityChange() {
   if (document.visibilityState === 'visible') {
-    pollNotifications();
+    pollNotifications({ skipIfInFlight: true });
   }
 }
 
