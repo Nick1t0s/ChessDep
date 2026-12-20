@@ -31,6 +31,13 @@ class GiftIn(BaseModel):
     to_login: constr(min_length=1, max_length=64)  # type: ignore[valid-type]
     note: constr(max_length=140) | None = None  # type: ignore[misc]
 
+    @field_validator("to_login", mode="before")
+    @classmethod
+    def strip_to_login(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
     @field_validator("to_login", "note")
     @classmethod
     def reject_nul(cls, value: str | None) -> str | None:

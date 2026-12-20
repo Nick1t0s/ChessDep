@@ -5,6 +5,8 @@ from app.core.errors import AppError
 from app.models import Ledger, User
 
 _INSUFFICIENT_FUNDS = AppError(400, "INSUFFICIENT_FUNDS", "Недостаточно ◈")
+_BALANCE_OVERFLOW = AppError(400, "BALANCE_OVERFLOW", "Превышен максимальный баланс")
+_MAX_BALANCE = 2**63 - 1
 
 
 async def lock_user_lifecycle(db: AsyncSession, user_id: int) -> None:
@@ -43,6 +45,8 @@ async def apply_delta(
     new_balance = user.balance + delta
     if new_balance < 0:
         raise _INSUFFICIENT_FUNDS
+    if new_balance > _MAX_BALANCE:
+        raise _BALANCE_OVERFLOW
     user.balance = new_balance
     db.add(
         Ledger(
