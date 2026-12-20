@@ -226,11 +226,7 @@ function renderNotificationItem(item) {
 
   // Actionable notification buttons (accept/decline/status/open game)
   const actionControls = createNotificationActions(item, {
-    onUpdate: (_res, _item, meta) => {
-      if (meta?.wasUnread) unreadCount = Math.max(0, unreadCount - 1);
-      updateHeaderState();
-      renderList();
-    },
+    getUnreadCount: () => unreadCount,
   });
   actions.appendChild(actionControls);
 
@@ -347,19 +343,24 @@ function onFocusRefresh() {
 }
 
 function onNotificationsUpdated(event) {
-  if (loading || markingAll) return;
+  if (markingAll) return;
   const detail = event?.detail || {};
   if (detail.readAll) {
     for (const it of items) it.read = true;
     unreadCount = 0;
-    renderList();
+    if (!loading) renderList();
     return;
   }
   if (detail.itemId !== undefined) {
     const found = items.find((it) => it.id === detail.itemId);
-    if (found && detail.read) found.read = true;
+    if (found) {
+      if (detail.read) found.read = true;
+      if (detail.action_state !== undefined) found.action_state = detail.action_state;
+      if (Array.isArray(detail.allowed_actions)) found.allowed_actions = [...detail.allowed_actions];
+      if (detail.game_id !== undefined && detail.game_id !== null) found.game_id = detail.game_id;
+    }
     if (typeof detail.count === 'number') unreadCount = detail.count;
-    renderList();
+    if (!loading) renderList();
     return;
   }
   if (typeof detail.count === 'number') {

@@ -577,14 +577,15 @@ def run_tests(root_dir: str, artifacts_dir: str, executable_path: Optional[str] 
             ]
             ctx.unseen_gifts = 1
             page.goto(f'{base_url}/notifications.html')
-            badge = page.locator('.gift-badge')
+            badge = page.locator('.topbar-right .gift-badge')
             badge.wait_for(state='visible')
             assert badge.text_content() == 'Подарки · 1', badge.text_content()
+            assert page.locator('.tabbar-menu .gift-badge').text_content() == 'Подарки · 1'
             # Дадим тику refreshUnreadStateQuietly / layout обработаться.
             page.wait_for_timeout(150)
             assert badge.is_visible(), '.gift-badge must stay visible when unread_count === 0 and unseen_gifts === 1'
 
-            # (b) Прочтение одного gift-уведомления при unread_count > 1 обновляет .gift-badge.
+            # (b) Прочтение одного gift-уведомления при unread_count > 1 обновляет .gift-badge (ссылка на десктопе остаётся видимой).
             ctx.notifications = [
                 dict(id=202, kind='gift', title='Новый подарок', body='от bob',
                      read=False, action_state=None, allowed_actions=[], created_at='2026-01-01T11:00:00Z'),
@@ -595,12 +596,13 @@ def run_tests(root_dir: str, artifacts_dir: str, executable_path: Optional[str] 
             page.goto(f'{base_url}/notifications.html')
             badge.wait_for(state='visible')
             page.locator('.notif-card').filter(has_text='Новый подарок').get_by_role('button', name='Прочитать', exact=True).click()
-            page.wait_for_function("() => document.querySelector('.gift-badge')?.hidden === true")
+            page.wait_for_function("() => Array.from(document.querySelectorAll('.gift-badge')).every(el => el.textContent === 'Подарки')")
+            assert badge.is_visible()
 
             # (c) Открытие /gifts.html с оставшимися непросмотренными подарками пересинхронизирует .gift-badge, а не прячет его.
             ctx.unseen_gifts = 5
             page.goto(f'{base_url}/gifts.html')
-            page.wait_for_function("() => document.querySelector('.gift-badge')?.textContent === 'Подарки · 3'")
+            page.wait_for_function("() => Array.from(document.querySelectorAll('.gift-badge')).every(el => el.textContent === 'Подарки · 3')")
             assert badge.is_visible()
 
         run_test('notification_actions', t_notification_actions)

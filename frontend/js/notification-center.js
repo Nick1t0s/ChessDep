@@ -107,25 +107,41 @@ export function setupNotificationCenter() {
   return container;
 }
 
+function applyItemPatch(list, detail) {
+  if (detail.itemId === undefined) return false;
+  const found = list.find((it) => it.id === detail.itemId);
+  if (!found) return false;
+  if (detail.read === true) found.read = true;
+  if (detail.action_state !== undefined) found.action_state = detail.action_state;
+  if (Array.isArray(detail.allowed_actions)) found.allowed_actions = [...detail.allowed_actions];
+  if (detail.game_id !== undefined && detail.game_id !== null) found.game_id = detail.game_id;
+  return true;
+}
+
 function onExternalSync(ev) {
   ++pollSeq;
-  if (typeof ev?.detail?.count === 'number') {
-    updateBadge(ev.detail.count);
-    if (ev.detail.count === 0) {
+  const detail = ev?.detail || {};
+  const hasActionPatch = detail.action_state !== undefined || Array.isArray(detail.allowed_actions);
+  if (typeof detail.count === 'number') {
+    updateBadge(detail.count);
+    if (detail.readAll === true || detail.count === 0) {
       for (const item of latestItems) item.read = true;
-    } else if (ev.detail.itemId !== undefined && ev.detail.read === true) {
-      const found = latestItems.find((it) => it.id === ev.detail.itemId);
-      if (found) found.read = true;
     }
+    applyItemPatch(latestItems, detail);
     if (popoverEl && !popoverEl.hasAttribute('hidden')) {
       renderPopoverList();
     }
-    if (ev.detail.action_state !== undefined || ev.detail.allowed_actions !== undefined) {
-      pollNotifications();
-    }
-  } else {
-    pollNotifications();
+    return;
   }
+  if (detail.itemId !== undefined) {
+    applyItemPatch(latestItems, detail);
+    if (popoverEl && !popoverEl.hasAttribute('hidden')) {
+      renderPopoverList();
+    }
+    if (!hasActionPatch) pollNotifications();
+    return;
+  }
+  pollNotifications();
 }
 
 function togglePopover(ev) {
@@ -245,10 +261,9 @@ export function renderPopoverList() {
 
     // Action controls (accept/decline/status)
     const actionControls = createNotificationActions(item, {
-      onUpdate: (_res, _item, meta) => {
+      getUnreadCount: () => currentUnreadCount,
+      onUpdate: () => {
         ++pollSeq;
-        if (meta?.wasUnread) updateBadge(Math.max(0, currentUnreadCount - 1));
-        renderPopoverList();
       },
     });
     contentBox.appendChild(actionControls);

@@ -35,18 +35,26 @@ if (me && me.role !== 'admin') {
   let current = null;
   let tabSeq = 0;
 
-  async function openTab(key) {
-    if (current === key) return;
-    current = key;
+  function resolveTabKey(hash) {
+    const raw = (hash || '').replace(/^#/, '');
+    return TABS.some((t) => t.key === raw) ? raw : 'catalog';
+  }
+
+  async function openTab(key, { updateHash = true } = {}) {
+    const validKey = TABS.some((t) => t.key === key) ? key : 'catalog';
+    if (current === validKey) return;
+    current = validKey;
     const seq = ++tabSeq;
-    const tab = TABS.find(t => t.key === key);
+    const tab = TABS.find((t) => t.key === validKey);
     for (const [k, btn] of buttons) {
-      btn.className = k === key ? 'btn btn-gold btn-sm' : 'btn btn-ghost btn-sm';
+      btn.className = k === validKey ? 'btn btn-gold btn-sm' : 'btn btn-ghost btn-sm';
     }
     const sub = h('div');
     clear(container);
     container.appendChild(sub);
-    location.hash = key;
+    if (updateHash && location.hash.slice(1) !== validKey) {
+      location.hash = validKey;
+    }
     try {
       const mod = await import(tab.path);
       if (seq !== tabSeq) return;
@@ -59,8 +67,9 @@ if (me && me.role !== 'admin') {
     }
   }
 
-  const initial = TABS.some(t => location.hash.slice(1) === t.key)
-    ? location.hash.slice(1)
-    : 'catalog';
-  openTab(initial);
+  window.addEventListener('hashchange', () => {
+    openTab(resolveTabKey(location.hash), { updateHash: false });
+  });
+
+  openTab(resolveTabKey(location.hash));
 }

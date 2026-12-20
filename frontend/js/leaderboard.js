@@ -62,6 +62,7 @@ async function load() {
       ));
     }
   } catch (e) {
+    if (seq !== loadSeq) return;
     toast(e.message, 'error');
   }
 }

@@ -62,7 +62,7 @@ function render(data) {
 
   main.appendChild(h('div', { class: 'card' },
     h('h3', { class: 'card-title' }, 'Лоты'),
-    listingsTable(data.listings),
+    listingsTable(data.listings, Boolean(data.case)),
   ));
 
   main.appendChild(h('div', { class: 'card' },
@@ -71,7 +71,7 @@ function render(data) {
   ));
 }
 
-function listingsTable(listings) {
+function listingsTable(listings, isCase = false) {
   const tbody = h('tbody');
   for (const l of listings) {
     const btnTd = h('td');
@@ -80,20 +80,26 @@ function listingsTable(listings) {
       buyBtn.addEventListener('click', () => buyListing(l, buyBtn));
       btnTd.appendChild(buyBtn);
     }
-    tbody.appendChild(h('tr', {},
+    const row = h('tr', {},
       h('td', {}, h('span', { class: 'mk-price mono' }, fmtCrystals(l.price))),
       h('td', {}, l.seller_login),
-      h('td', {}, EXTERIOR_RU[l.item.exterior] ?? l.item.exterior),
-      btnTd,
-    ));
+    );
+    if (!isCase) {
+      row.appendChild(h('td', {}, EXTERIOR_RU[l.item.exterior] ?? l.item.exterior));
+    }
+    row.appendChild(btnTd);
+    tbody.appendChild(row);
   }
+  const headRow = h('tr', {},
+    h('th', {}, 'Цена'),
+    h('th', {}, 'Продавец'),
+  );
+  if (!isCase) {
+    headRow.appendChild(h('th', {}, 'Износ'));
+  }
+  headRow.appendChild(h('th'));
   return h('table', { class: 'mk-table' },
-    h('thead', {}, h('tr', {},
-      h('th', {}, 'Цена'),
-      h('th', {}, 'Продавец'),
-      h('th', {}, 'Износ'),
-      h('th'),
-    )),
+    h('thead', {}, headRow),
     tbody,
   );
 }

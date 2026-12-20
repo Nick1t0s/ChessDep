@@ -71,14 +71,14 @@ export async function initLayout({ auth = 'required', active = '' } = {}) {
       ensureSocialStyles();
       balanceEl = h('span', { class: 'balance pill' }, h('b', { id: 'balance-num' }, fmtBalance(me.balance)));
       right.appendChild(balanceEl);
-      right.appendChild(h('a', { class: 'pill gift-badge', href: '/gifts.html', hidden: true }, 'Подарки'));
+      right.appendChild(h('a', { class: 'pill gift-badge', href: '/gifts.html' }, 'Подарки'));
 
       const bell = setupNotificationCenter();
       right.appendChild(bell);
 
       right.appendChild(h('a', { class: 'pill login-link', href: '/profile.html' }, me.login));
       if (me.role === 'admin') {
-        right.appendChild(h('a', { class: 'pill', href: '/admin.html' }, 'Админка'));
+        right.appendChild(h('a', { class: 'pill admin-link', href: '/admin.html' }, 'Админка'));
       }
       const out = h('button', { type: 'button', class: 'btn btn-ghost btn-sm btn-logout' }, 'Выйти');
       out.addEventListener('click', logout);
@@ -107,7 +107,14 @@ export async function initLayout({ auth = 'required', active = '' } = {}) {
     moreBtn.setAttribute('aria-expanded', 'false');
     const moreMenu = h('nav', { class: 'tabbar-menu', hidden: true });
     for (const [label, href, key] of MORE) {
-      moreMenu.appendChild(h('a', { href, class: key === active ? 'active' : '' }, label));
+      const attrs = { href, class: key === active ? 'active' : '' };
+      if (key === 'gifts') {
+        attrs.class = [attrs.class, 'gift-badge'].filter(Boolean).join(' ');
+      }
+      moreMenu.appendChild(h('a', attrs, label));
+    }
+    if (me !== null && me.role === 'admin') {
+      moreMenu.appendChild(h('a', { href: '/admin.html', class: active === 'admin' ? 'active' : '' }, 'Админка'));
     }
     if (me !== null) {
       const menuOut = h('button', { type: 'button', class: 'tabbar-menu-logout' }, 'Выйти');
@@ -145,13 +152,17 @@ function fmtBalance(n) {
   return Number(n).toLocaleString('ru-RU') + ' ◈';
 }
 
+function updateGiftBadges(count) {
+  const label = count > 0 ? 'Подарки · ' + count : 'Подарки';
+  for (const badge of document.querySelectorAll('.gift-badge')) {
+    badge.hidden = false;
+    badge.textContent = label;
+  }
+}
+
 function clearGiftBadge() {
   giftBadgeSeq += 1;
-  const badge = document.querySelector('.gift-badge');
-  if (badge) {
-    badge.hidden = true;
-    badge.textContent = 'Подарки';
-  }
+  updateGiftBadges(0);
 }
 
 async function loadGiftBadge() {
@@ -159,14 +170,8 @@ async function loadGiftBadge() {
   try {
     const out = await api('GET', '/me/gifts/unseen-count', undefined, { redirectOn401: false });
     if (seq !== giftBadgeSeq) return;
-    const badge = document.querySelector('.gift-badge');
-    if (out && out.count > 0 && badge) {
-      badge.hidden = false;
-      badge.textContent = 'Подарки · ' + out.count;
-    } else if (badge) {
-      badge.hidden = true;
-      badge.textContent = 'Подарки';
-    }
+    const count = out && typeof out.count === 'number' && out.count > 0 ? out.count : 0;
+    updateGiftBadges(count);
   } catch {
     /* бейдж не критичен */
   }

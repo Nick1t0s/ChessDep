@@ -134,14 +134,24 @@ function playStrip(windowEl, track, res) {
 
   return new Promise((resolve) => {
     let done = false;
+    let timerId = null;
+    const onTransitionEnd = (e) => {
+      if (e.target !== track || e.propertyName !== 'transform') return;
+      finish();
+    };
     const finish = () => {
       if (done) return;
       done = true;
+      track.removeEventListener('transitionend', onTransitionEnd);
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
       cancelAnimationFrame(raf);
       resolve();
     };
-    track.addEventListener('transitionend', finish, { once: true });
-    setTimeout(finish, 6000);
+    track.addEventListener('transitionend', onTransitionEnd);
+    timerId = setTimeout(finish, 6000);
   });
 }
 

@@ -75,6 +75,7 @@ if (login === null || !/^[A-Za-z0-9_-]{3,16}$/.test(login)) {
     ));
 
     let nextBefore = null;
+    let nextBeforeId = null;
     let gamesLoading = false;
 
     function gameRow(game) {
@@ -104,13 +105,19 @@ if (login === null || !/^[A-Za-z0-9_-]{3,16}$/.test(login)) {
       gamesMoreBtn.disabled = true;
       try {
         const params = new URLSearchParams({ limit: '20' });
-        if (nextBefore !== null) params.set('before', nextBefore);
+        if (nextBefore !== null) {
+          params.set('before', nextBefore);
+          if (nextBeforeId !== null) params.set('before_id', nextBeforeId);
+        }
         const page = await api('GET', '/users/' + encodeURIComponent(login) + '/games?' + params.toString());
         for (const game of page.items) gamesBody.appendChild(gameRow(game));
         if (page.items.length === 0 && gamesBody.children.length === 0) {
           gamesBody.appendChild(h('tr', null, h('td', null, 'Партий ещё нет'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td'), h('td')));
         }
         nextBefore = page.next_before;
+        nextBeforeId = nextBefore !== null
+          ? (page.next_before_id ?? (page.items.length > 0 ? page.items[page.items.length - 1].id : null))
+          : null;
         gamesMoreBtn.hidden = nextBefore === null;
       } finally {
         gamesLoading = false;

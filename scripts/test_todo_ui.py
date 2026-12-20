@@ -515,9 +515,10 @@ def test_single_read_updates_popover_and_gift_event_updates_badge(browser, base_
     inject_gift = True
     page.evaluate("() => window.dispatchEvent(new Event('focus'))")
     page.wait_for_timeout(300)
-    gift_badge = page.locator(".gift-badge")
+    gift_badge = page.locator(".topbar-right .gift-badge")
     assert gift_badge.get_attribute("hidden") is None, "Gift badge should become visible"
     assert "1" in gift_badge.inner_text()
+    assert "1" in page.locator(".tabbar-menu .gift-badge").inner_text()
     ctx.close()
 
 

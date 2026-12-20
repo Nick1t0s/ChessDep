@@ -1,6 +1,7 @@
 .profile .card { margin-bottom: 16px; }
 .pf-row { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .pf-row span { color: var(--muted); }
+.pf-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .pf-form { display: grid; gap: 10px; max-width: 360px; margin-top: 8px; }
 .pf-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .pf-table th, .pf-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: left; }

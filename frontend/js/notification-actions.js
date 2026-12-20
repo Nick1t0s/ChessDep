@@ -17,7 +17,7 @@ function stopAllPropagation(e) {
   e.stopPropagation();
 }
 
-export function createNotificationActions(item, { onUpdate } = {}) {
+export function createNotificationActions(item, { onUpdate, getUnreadCount } = {}) {
   const container = h('div', { class: 'notif-actions' });
   container.addEventListener('click', stopAllPropagation);
   container.addEventListener('pointerdown', stopAllPropagation);
@@ -25,11 +25,11 @@ export function createNotificationActions(item, { onUpdate } = {}) {
     if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
   });
 
-  renderInto(container, item, onUpdate);
+  renderInto(container, item, onUpdate, getUnreadCount);
   return container;
 }
 
-function renderInto(container, item, onUpdate) {
+function renderInto(container, item, onUpdate, getUnreadCount) {
   clear(container);
   if (!item) return;
 
@@ -53,7 +53,7 @@ function renderInto(container, item, onUpdate) {
       acceptBtn.addEventListener('click', (e) => {
         stopAllPropagation(e);
         e.preventDefault();
-        handleAction(container, item, 'accept', onUpdate);
+        handleAction(container, item, 'accept', onUpdate, getUnreadCount);
       });
       btnsRow.appendChild(acceptBtn);
     }
@@ -71,7 +71,7 @@ function renderInto(container, item, onUpdate) {
       declineBtn.addEventListener('click', (e) => {
         stopAllPropagation(e);
         e.preventDefault();
-        handleAction(container, item, 'decline', onUpdate);
+        handleAction(container, item, 'decline', onUpdate, getUnreadCount);
       });
       btnsRow.appendChild(declineBtn);
     }
@@ -106,7 +106,7 @@ function renderInto(container, item, onUpdate) {
   }
 }
 
-async function handleAction(container, item, action, onUpdate) {
+async function handleAction(container, item, action, onUpdate, getUnreadCount) {
   if (busyNotificationIds.has(item.id)) return;
   busyNotificationIds.add(item.id);
 
@@ -117,12 +117,37 @@ async function handleAction(container, item, action, onUpdate) {
     const wasUnread = !item.read;
     const res = await api('POST', `/notifications/${item.id}/action`, { action });
     const finalStatus = (res && res.status) || (action === 'accept' ? 'accepted' : 'declined');
+    const finalGameId = (res && res.game_id) || item.game_id || (item.data && item.data.game_id) || null;
     item.action_state = finalStatus;
     item.allowed_actions = [];
     item.read = true;
-    if (res && res.game_id) {
-      item.game_id = res.game_id;
+    if (finalGameId) {
+      item.game_id = finalGameId;
     }
+
+    let nextCount;
+    if (typeof res?.unread_count === 'number') {
+      nextCount = Math.max(0, res.unread_count);
+    } else if (typeof getUnreadCount === 'function') {
+      const base = Math.max(0, Number(getUnreadCount()) || 0);
+      nextCount = wasUnread ? Math.max(0, base - 1) : base;
+    }
+
+    const detail = {
+      itemId: item.id,
+      read: true,
+      action_state: finalStatus,
+      allowed_actions: [],
+      game_id: finalGameId,
+    };
+    if (typeof nextCount === 'number') {
+      detail.count = nextCount;
+    }
+
+    if (typeof onUpdate === 'function') {
+      onUpdate(res, item, { wasUnread, nextCount });
+    }
+    window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', { detail }));
 
     if (action === 'accept' && res && res.game_id) {
       location.href = `/game.html?id=${encodeURIComponent(res.game_id)}`;
@@ -134,14 +159,7 @@ async function handleAction(container, item, action, onUpdate) {
       ? (isFriendReq ? 'Заявка в друзья принята' : 'Приглашение принято')
       : (isFriendReq ? 'Заявка в друзья отклонена' : 'Приглашение отклонено');
     toast(msg, 'info');
-    renderInto(container, item, onUpdate);
-
-    if (typeof onUpdate === 'function') {
-      onUpdate(res, item, { wasUnread });
-    }
-    window.dispatchEvent(new CustomEvent('chessdep:notifications-updated', {
-      detail: { itemId: item.id, read: true },
-    }));
+    renderInto(container, item, onUpdate, getUnreadCount);
   } catch (err) {
     toast((err && err.message) || 'Ошибка обработки действия', 'error');
     for (const b of btns) b.disabled = false;

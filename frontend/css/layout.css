@@ -58,7 +58,7 @@
 
 .pill b { color: var(--gold); font-weight: 700; }
 .balance{min-width:5rem;text-align:center}
-.gift-badge[hidden] { display: none; }
+.gift-badge { white-space: nowrap; }
 .login-link { color: var(--text); }
 
 .btn-sm { padding: 8px 12px; font-size: 12.5px; }
@@ -143,10 +143,14 @@
 .tabbar-menu-logout { color: var(--red); border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; }
 
 @media (max-width: 899px), (max-height: 500px) {
+  .topbar { gap: 8px; padding: 10px 12px; }
+  .topbar-right { gap: 6px; }
   .topnav { display: none; }
   body:not(.game-page) .tabbar { display: flex; }
   body:not(.game-page) { padding-bottom: calc(52px + env(safe-area-inset-bottom)); }
   .topbar-right .login-link,
+  .topbar-right .admin-link,
+  .topbar-right .gift-badge,
   .topbar-right .btn-logout { display: none; }
 }
 

@@ -28,15 +28,18 @@ export function createFriendPicker({ onSelect, searchAll = true, selectedId = nu
 
   root.append(searchInput, listEl);
 
+  const isServerSearchActive = () => searchAll && currentQuery.trim().length >= 2;
+
   function renderList() {
     clear(listEl);
 
-    if (initialLoading || searchLoading) {
+    const serverMode = isServerSearchActive();
+    if (serverMode ? searchLoading : initialLoading) {
       listEl.appendChild(h('div', { class: 'social-empty' }, 'Загрузка...'));
       return;
     }
 
-    if (loadError) {
+    if (!serverMode && loadError) {
       const retryBtn = h('button', {
         type: 'button',
         class: 'btn btn-ghost btn-sm',
@@ -53,7 +56,7 @@ export function createFriendPicker({ onSelect, searchAll = true, selectedId = nu
       return;
     }
 
-    if (searchError) {
+    if (serverMode && searchError) {
       const retryBtn = h('button', {
         type: 'button',
         class: 'btn btn-ghost btn-sm',
@@ -134,7 +137,7 @@ export function createFriendPicker({ onSelect, searchAll = true, selectedId = nu
   async function loadFriends() {
     initialLoading = true;
     loadError = null;
-    renderList();
+    if (!isServerSearchActive()) renderList();
 
     try {
       const data = await api('GET', '/friends');
@@ -146,14 +149,14 @@ export function createFriendPicker({ onSelect, searchAll = true, selectedId = nu
           if (typeof onSelect === 'function') onSelect(selectedUser);
         }
       }
-      if (!(searchAll && currentQuery.trim().length >= 2)) {
+      if (!isServerSearchActive()) {
         applyLocalFilter(currentQuery);
       }
     } catch (err) {
       loadError = err.message || 'Не удалось загрузить список друзей';
     } finally {
       initialLoading = false;
-      renderList();
+      if (!isServerSearchActive()) renderList();
     }
   }
 
@@ -176,7 +179,6 @@ export function createFriendPicker({ onSelect, searchAll = true, selectedId = nu
     try {
       const data = await api('GET', '/users/search?q=' + encodeURIComponent(queryText));
       if (reqId !== searchReqId) return; // Stale-response guard
-      loadError = null;
       displayedItems = Array.isArray(data?.items) ? data.items : [];
     } catch (err) {
       if (reqId !== searchReqId) return;

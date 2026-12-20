@@ -207,15 +207,14 @@ moreBtn.addEventListener('click', () => {
 
 function tradeRow(item) {
   let itemCell;
-  if (item.kind === 'case' || item.case_id || !item.item_def_id) {
-    const caseId = item.case_id != null ? String(item.case_id) : '';
+  if (item.case_id != null) {
     const caseName = item.item_name || 'Кейс';
     itemCell = h('a', {
       class: 'th-skin-btn th-case-link',
-      href: `/market-item.html?case=${encodeURIComponent(caseId)}`,
+      href: `/market-item.html?case=${encodeURIComponent(String(item.case_id))}`,
       title: 'Открыть лоты с этим кейсом',
     }, caseName);
-  } else {
+  } else if (item.item_def_id != null) {
     const skinBtn = h('button', {
       type: 'button',
       class: 'th-skin-btn',
@@ -223,6 +222,8 @@ function tradeRow(item) {
     }, item.item_name || ('Скин #' + item.item_def_id));
     skinBtn.addEventListener('click', () => setSkinFilter(item.item_def_id));
     itemCell = skinBtn;
+  } else {
+    itemCell = h('span', { class: 'th-item-plain' }, item.item_name || 'Предмет');
   }
 
   const dirClass = item.direction === 'buy' ? 'dir-buy' : 'dir-sell';

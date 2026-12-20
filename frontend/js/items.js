@@ -50,6 +50,22 @@ export function casePreview(caseRef) {
   return h('div', { class: 'skin-preview case-preview' }, h('span', { class: 'case-glyph' }, '▣'));
 }
 
+function bindCardAction(el, onClick) {
+  el.addEventListener('click', onClick);
+  el.setAttribute('role', 'button');
+  el.setAttribute('tabindex', '0');
+  el.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    if (e.target !== el && e.target.closest('button, a, input, select, textarea, [role="button"], [tabindex]')) {
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onClick(e);
+    }
+  });
+}
+
 export function itemCard(def, opts = {}) {
   const classes = ['item-card', 'r-' + def.rarity];
   if (opts.selected === true) classes.push('selected');
@@ -65,9 +81,7 @@ export function itemCard(def, opts = {}) {
     opts.badge ? h('span', { class: 'item-badge' }, opts.badge) : null,
   );
   if (opts.onClick) {
-    root.addEventListener('click', opts.onClick);
-    root.setAttribute('role', 'button');
-    root.setAttribute('tabindex', '0');
+    bindCardAction(root, opts.onClick);
   }
   if (opts.extra) root.appendChild(opts.extra);
   return root;
@@ -82,9 +96,7 @@ export function invItemCard(item, opts = {}) {
       opts.badge ? h('span', { class: 'item-badge' }, opts.badge) : null,
     );
     if (opts.onClick) {
-      card.addEventListener('click', opts.onClick);
-      card.setAttribute('role', 'button');
-      card.setAttribute('tabindex', '0');
+      bindCardAction(card, opts.onClick);
     }
     if (opts.extra) card.appendChild(opts.extra);
     return card;

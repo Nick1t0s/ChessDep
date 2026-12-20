@@ -19,7 +19,11 @@ form.append(
   submit,
 );
 const errorNote = h('p', { class: 'error-note' });
-const note = h('p', { class: 'auth-note' }, 'Уже есть аккаунт? ', h('a', { href: '/login.html' }, 'Вход'));
+const nextParam = safeNext(null);
+const switchHref = nextParam
+  ? '/login.html?' + new URLSearchParams({ next: nextParam }).toString()
+  : '/login.html';
+const note = h('p', { class: 'auth-note' }, 'Уже есть аккаунт? ', h('a', { href: switchHref }, 'Вход'));
 
 // Старая ошибка сервера уходит, как только пользователь правит форму.
 form.addEventListener('input', () => {

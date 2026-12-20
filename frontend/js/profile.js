@@ -145,7 +145,9 @@ async function loadGames() {
       gamesBody.appendChild(h('tr', null, h('td', null, 'Партий ещё не было'), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, ''), h('td', null, '')));
     }
     nextBefore = page.next_before;
-    nextBeforeId = nextBefore !== null && page.items.length > 0 ? page.items[page.items.length - 1].id : null;
+    nextBeforeId = nextBefore !== null
+      ? (page.next_before_id ?? (page.items.length > 0 ? page.items[page.items.length - 1].id : null))
+      : null;
     gamesMoreBtn.hidden = nextBefore === null;
   } finally {
     gamesLoading = false;
