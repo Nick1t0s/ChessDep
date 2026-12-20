@@ -50,15 +50,22 @@ export function casePreview(caseRef) {
   return h('div', { class: 'skin-preview case-preview' }, h('span', { class: 'case-glyph' }, '▣'));
 }
 
+function isNestedInteractive(el, target) {
+  if (!target || typeof target.closest !== 'function' || target === el) return false;
+  const hit = target.closest('button, a, input, select, textarea, [role="button"], [tabindex]');
+  return hit !== null && hit !== el;
+}
+
 function bindCardAction(el, onClick) {
-  el.addEventListener('click', onClick);
+  el.addEventListener('click', (e) => {
+    if (isNestedInteractive(el, e.target)) return;
+    onClick(e);
+  });
   el.setAttribute('role', 'button');
   el.setAttribute('tabindex', '0');
   el.addEventListener('keydown', (e) => {
     if (e.repeat) return;
-    if (e.target !== el && e.target.closest('button, a, input, select, textarea, [role="button"], [tabindex]')) {
-      return;
-    }
+    if (isNestedInteractive(el, e.target)) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onClick(e);
