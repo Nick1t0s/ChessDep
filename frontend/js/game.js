@@ -53,6 +53,8 @@ async function main() {
   let firstStateSeen = false;
   let viewing = null;        // просматриваемое событие (история ходов) или null
   let eventsChain = Promise.resolve();
+  let activeActionModal = null; // { kind: 'promo' | 'resign', version, stale, close }
+  const STALE_POS_MSG = 'Позиция изменилась. Повторите действие';
 
   let rematchPollTimer = null;
   let rematchInFlight = false;
@@ -144,7 +146,7 @@ async function main() {
   btnDep.addEventListener('click', () => onDepClick());
   const btnDraw = h('button', { type: 'button', class: 'btn btn-ghost btn-block' }, 'Предложить ничью');
   btnDraw.addEventListener('click', () => {
-    if (state && state.draw_offer_by === state.you) return;
+    if (!state || state.draw_offer_by !== null) return;
     gameAction('/draw/offer');
   });
   const btnResign = h('button', { type: 'button', class: 'btn btn-danger btn-block' }, 'Сдаться');
@@ -241,7 +243,14 @@ async function main() {
     gameMain.classList.toggle('game-classic', isClassic);
 
     boardApi.setOrientation(state.you === 'black' ? 'black' : 'white');
-    if (mode !== 'idle' && (isClassic || spectator || state.status !== 'active' || state.turn !== state.you)) {
+    if (versionGrew && activeActionModal !== null && state.version !== activeActionModal.version) {
+      const staleModal = activeActionModal;
+      activeActionModal = null;
+      staleModal.stale = true;
+      if (typeof staleModal.close === 'function') staleModal.close();
+      toast(STALE_POS_MSG, 'info');
+    }
+    if (mode !== 'idle' && (versionGrew || isClassic || spectator || state.status !== 'active' || state.turn !== state.you)) {
       mode = 'idle';
       depOptions = null;
       depPiece = null;
@@ -608,7 +617,36 @@ async function main() {
   }
 
   function actionClickable() {
-    return state !== null && state.status === 'active' && !busy && fxPending === 0 && !forbidden;
+    return state !== null && !isSpectator() && state.status === 'active' && !busy && fxPending === 0 && !forbidden;
+  }
+
+  function queuedActionValid(expectedVersion, kind, extra) {
+    if (state === null || forbidden || isSpectator()) return false;
+    if (state.status !== 'active') return false;
+    if (state.version !== expectedVersion) return false;
+    if (kind === 'move') {
+      if (viewing !== null || mode !== 'idle') return false;
+      if (state.turn !== state.you) return false;
+      if (!(state.legal_moves ?? []).includes(extra)) return false;
+      return true;
+    }
+    if (kind === 'dep') {
+      if (isClassicGame() || viewing !== null) return false;
+      if (state.turn !== state.you) return false;
+      if (state.check_square !== null && state.check_square !== undefined) return false;
+      if (state.deps.used_this_turn || myDepsUsed() >= state.deps.limit) return false;
+      return true;
+    }
+    if (kind === '/draw/offer') {
+      return state.draw_offer_by === null;
+    }
+    if (kind === '/draw/accept' || kind === '/draw/decline') {
+      return state.draw_offer_by !== null && state.draw_offer_by !== state.you;
+    }
+    if (kind === '/resign') {
+      return true;
+    }
+    return false;
   }
 
   function updateButtons() {
@@ -627,11 +665,14 @@ async function main() {
         ? ''
         : ' · осталось ' + (state.deps.limit - myDepsUsed());
     }
-    const available = state !== null && state.status === 'active';
-    btnDraw.disabled = !available || busy || fxPending > 0 || forbidden
-      || (state !== null && state.draw_offer_by === state.you);
-    if (state !== null && state.draw_offer_by === state.you) btnDraw.textContent = 'Ничья предложена';
+    const drawOfferActive = state !== null && state.draw_offer_by !== null;
+    const drawOfferMine = state !== null && state.draw_offer_by === state.you;
+    const drawOfferOpp = drawOfferActive && !drawOfferMine;
+    btnDraw.disabled = !actionClickable() || drawOfferActive;
+    if (drawOfferMine) btnDraw.textContent = 'Ничья предложена';
     else btnDraw.textContent = 'Предложить ничью';
+    drawAccept.disabled = !actionClickable() || !drawOfferOpp;
+    drawDecline.disabled = !actionClickable() || !drawOfferOpp;
     btnResign.disabled = !actionClickable();
     boardRender();
   }
@@ -649,12 +690,18 @@ async function main() {
       }
       return;
     }
+    const expectedVersion = state.version;
     busy = true;
     updateButtons();
     enqueue(async () => {
       try {
+        if (!queuedActionValid(expectedVersion, 'dep')) {
+          toast(STALE_POS_MSG, 'info');
+          return;
+        }
         const opts = await api('GET', '/games/' + id + '/dep-options');
-        if (state === null || viewing !== null || state.status !== 'active' || state.turn !== state.you) {
+        if (!queuedActionValid(expectedVersion, 'dep')) {
+          toast(STALE_POS_MSG, 'info');
           return;
         }
         if (opts.available === false) {
@@ -832,6 +879,10 @@ async function main() {
 
     enqueue(async () => {
       try {
+        if (!queuedActionValid(expectedVersion, 'dep')) {
+          toast(STALE_POS_MSG, 'info');
+          return;
+        }
         const res = await api('POST', '/games/' + id + '/dep', {
           square,
           target,
@@ -855,7 +906,8 @@ async function main() {
 
   // ---- клики и перетаскивание на доске ----
   function interactionAllowed() {
-    if (state === null || forbidden) return false;
+    if (state === null || forbidden || isSpectator()) return false;
+    if (viewing !== null || mode !== 'idle') return false;
     if (state.status !== 'active') return false;
     if (state.turn !== state.you) return false;
     if (busy || fxPending > 0) return false;
@@ -941,7 +993,10 @@ async function main() {
   }
 
   function openPromotion(matches) {
+    if (!interactionAllowed()) return;
+    const expectedVersion = state.version;
     let picked = false;
+    let session = null;
     const body = h('div', { class: 'promo-row' });
     for (const suffix of ['q', 'r', 'b', 'n']) {
       const uci = matches.find((m) => m[4] === suffix);
@@ -952,25 +1007,54 @@ async function main() {
       btn.appendChild(g);
       btn.appendChild(h('span', { class: 'promo-name' }, PIECE_NAME_RU[upper]));
       btn.addEventListener('click', () => {
-        if (picked || !interactionAllowed()) return;
+        if (picked) return;
         picked = true;
+        if (session && session.stale) {
+          closePromo();
+          toast(STALE_POS_MSG, 'info');
+          return;
+        }
+        if (activeActionModal === session) activeActionModal = null;
         closePromo();
-        sendMove(uci);
+        if (!interactionAllowed() || state.version !== expectedVersion || !(state.legal_moves ?? []).includes(uci)) {
+          toast(STALE_POS_MSG, 'info');
+          return;
+        }
+        sendMove(uci, expectedVersion);
       });
       body.appendChild(btn);
     }
-    const closePromo = openModal({ title: 'Превращение пешки', titleAnim: 'none', body, dismissible: true });
+    const closePromo = openModal({
+      title: 'Превращение пешки',
+      titleAnim: 'none',
+      body,
+      dismissible: true,
+      onDismiss: () => {
+        if (activeActionModal === session) activeActionModal = null;
+      },
+    });
+    session = { kind: 'promo', version: expectedVersion, stale: false, close: closePromo };
+    activeActionModal = session;
   }
 
-  function sendMove(uci) {
+  function sendMove(uci, pinnedVersion = null) {
     if (!interactionAllowed()) return;
+    const expectedVersion = pinnedVersion !== null ? pinnedVersion : state.version;
+    if (state.version !== expectedVersion || !(state.legal_moves ?? []).includes(uci)) {
+      toast(STALE_POS_MSG, 'info');
+      return;
+    }
     selected = null;
     busy = true;
     boardRender();
     updateButtons();
     enqueue(async () => {
       try {
-        const res = await api('POST', '/games/' + id + '/move', { uci, expected_version: state.version });
+        if (!queuedActionValid(expectedVersion, 'move', uci)) {
+          toast(STALE_POS_MSG, 'info');
+          return;
+        }
+        const res = await api('POST', '/games/' + id + '/move', { uci, expected_version: expectedVersion });
         applyState(res);
       } catch (e) {
         toast(e.message, 'error');
@@ -993,12 +1077,19 @@ async function main() {
 
   async function gameAction(pathSuffix) {
     if (!actionClickable()) return;
-    if (pathSuffix === '/draw/offer' && state !== null && state.draw_offer_by === state.you) return;
+    if (pathSuffix === '/draw/offer' && state.draw_offer_by !== null) return;
+    if ((pathSuffix === '/draw/accept' || pathSuffix === '/draw/decline')
+      && !(state.draw_offer_by !== null && state.draw_offer_by !== state.you)) return;
+    const expectedVersion = state.version;
     busy = true;
     updateButtons();
     enqueue(async () => {
       try {
-        const res = await api('POST', '/games/' + id + pathSuffix, { expected_version: state.version });
+        if (!queuedActionValid(expectedVersion, pathSuffix)) {
+          toast(STALE_POS_MSG, 'info');
+          return;
+        }
+        const res = await api('POST', '/games/' + id + pathSuffix, { expected_version: expectedVersion });
         applyState(res);
       } catch (e) {
         toast(e.message, 'error');
@@ -1012,13 +1103,29 @@ async function main() {
 
   async function onResign() {
     if (!actionClickable()) return;
-    const ok = await confirmModal('Сдаться?', 'Партия будет засчитана как поражение.', 'Сдаться', 'danger');
-    if (!ok || !actionClickable()) return;
+    const expectedVersion = state.version;
+    const session = { kind: 'resign', version: expectedVersion, stale: false, close: null };
+    activeActionModal = session;
+    const ok = await confirmModal('Сдаться?', 'Партия будет засчитана как поражение.', 'Сдаться', 'danger', {
+      onHandle: (closeHandle) => {
+        session.close = closeHandle;
+      },
+    });
+    if (activeActionModal === session) activeActionModal = null;
+    if (!ok) return;
+    if (session.stale || !actionClickable() || state.version !== expectedVersion) {
+      toast(STALE_POS_MSG, 'info');
+      return;
+    }
     busy = true;
     updateButtons();
     enqueue(async () => {
       try {
-        const res = await api('POST', '/games/' + id + '/resign', { expected_version: state.version });
+        if (!queuedActionValid(expectedVersion, '/resign')) {
+          toast(STALE_POS_MSG, 'info');
+          return;
+        }
+        const res = await api('POST', '/games/' + id + '/resign', { expected_version: expectedVersion });
         applyState(res);
       } catch (e) {
         toast(e.message, 'error');

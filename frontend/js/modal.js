@@ -121,7 +121,7 @@ export function close() {
   if (prev && !prev.settled && prev.onDismiss) prev.onDismiss();
 }
 
-export function confirmModal(title, text, okLabel, kind = 'gold') {
+export function confirmModal(title, text, okLabel, kind = 'gold', opts = {}) {
   const body = document.createElement('p');
   body.className = 'm-text';
   body.textContent = text;
@@ -132,7 +132,7 @@ export function confirmModal(title, text, okLabel, kind = 'gold') {
       resolved = true;
       resolve(val);
     };
-    openModal({
+    const closeHandle = openModal({
       title,
       titleAnim: 'none',
       body,
@@ -143,5 +143,8 @@ export function confirmModal(title, text, okLabel, kind = 'gold') {
         { label: okLabel, kind, onClick: () => finish(true) },
       ],
     });
+    if (opts && typeof opts.onHandle === 'function') {
+      opts.onHandle(closeHandle);
+    }
   });
 }
