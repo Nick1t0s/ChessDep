@@ -50,6 +50,7 @@ async def get_user_games(
     login: str,
     *,
     before: AwareDatetime | None = None,
+    before_id: uuid.UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     user: UserDep,
     db: DbDep,
@@ -57,5 +58,5 @@ async def get_user_games(
     if "\x00" in login:
         raise AppError(404, "USER_NOT_FOUND", "Пользователь не найден")
     profile_user = await history.user_by_login(db, login)
-    data = await history.user_games(db, profile_user, before, limit)
+    data = await history.user_games(db, profile_user, before, limit, before_id=before_id)
     return GamesHistoryOut.model_validate(data)

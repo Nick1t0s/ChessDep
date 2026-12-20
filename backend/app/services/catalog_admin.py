@@ -717,14 +717,25 @@ async def grant_item(
     case_id: int | None,
     now: datetime,
 ) -> int:
-    user = await db.get(User, user_id)
+    await _lock_catalog(db)
+    user = await db.scalar(
+        select(User).where(User.id == user_id).execution_options(populate_existing=True)
+    )
     if user is None:
         raise USER_NOT_FOUND
     if item_def_id is not None:
-        item_def = await db.get(ItemDef, item_def_id)
+        item_def = await db.scalar(
+            select(ItemDef)
+            .where(ItemDef.id == item_def_id)
+            .execution_options(populate_existing=True)
+        )
         if item_def is None:
             raise ITEM_DEF_NOT_FOUND
-        item_set = await db.get(ItemSet, item_def.set_id)
+        item_set = await db.scalar(
+            select(ItemSet)
+            .where(ItemSet.id == item_def.set_id)
+            .execution_options(populate_existing=True)
+        )
         if item_set is None or item_set.is_base or item_set.status != "released":
             raise ITEM_DEF_NOT_AVAILABLE
         item = await create_item(
@@ -736,7 +747,11 @@ async def grant_item(
             now=now,
         )
     else:
-        case = await db.get(Case, case_id)
+        case = await db.scalar(
+            select(Case)
+            .where(Case.id == case_id)
+            .execution_options(populate_existing=True)
+        )
         if case is None:
             raise CASE_NOT_FOUND
         if case.status == "draft":

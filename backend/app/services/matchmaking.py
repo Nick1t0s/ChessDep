@@ -15,6 +15,7 @@ from app.services.economy import lock_user_lifecycle
 from app.services.games import create_game
 from app.services.items import ensure_loadout_complete, loadout_complete
 from app.services.settings import get_setting
+from app.services.social_settings import lock_social_user
 
 logger = logging.getLogger("app.matchmaking")
 
@@ -546,9 +547,13 @@ async def _match_pair(
     try:
         async with SessionLocal() as db:
             async with db.begin():
-                # Перепроверяем заявки и их ticket под lock_user_lifecycle, чтобы отменённый
-                # или перезапущенный поиск не сматчился по старому элементу очереди.
-                for uid in sorted((int(a), int(b))):
+                # Строгий порядок блокировок: сначала lock_social_user по возрастанию ID,
+                # затем lock_user_lifecycle по возрастанию ID (как в ban_user/accept_invite),
+                # чтобы избежать дедлока и гонки с block_user.
+                pair_ids = sorted((int(a), int(b)))
+                for uid in pair_ids:
+                    await lock_social_user(db, uid)
+                for uid in pair_ids:
                     await lock_user_lifecycle(db, uid)
                 a_live = await _is_ticket_live(int(a), tc, mode, a_ticket)
                 if a_live:

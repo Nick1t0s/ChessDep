@@ -1,7 +1,8 @@
+import uuid
 from datetime import datetime
 
 import chess
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chess_engine import board_squares
@@ -121,25 +122,43 @@ async def user_profile(db: AsyncSession, login: str) -> dict:
 
 
 async def user_games(
-    db: AsyncSession, user: User, before: datetime | None, limit: int
+    db: AsyncSession,
+    user: User,
+    before: datetime | None,
+    limit: int,
+    before_id: uuid.UUID | None = None,
 ) -> dict:
     query = select(Game).where(
         or_(Game.white_id == user.id, Game.black_id == user.id),
         Game.status.in_(("finished", "aborted")),
     )
     if before is not None:
-        query = query.where(Game.finished_at < before)
-    query = query.order_by(Game.finished_at.desc()).limit(limit)
-    games = (await db.scalars(query)).all()
+        if before_id is not None:
+            query = query.where(
+                or_(
+                    Game.finished_at < before,
+                    and_(Game.finished_at == before, Game.id < before_id),
+                )
+            )
+        else:
+            query = query.where(Game.finished_at < before)
+    query = query.order_by(Game.finished_at.desc(), Game.id.desc()).limit(limit + 1)
+    rows = list((await db.scalars(query)).all())
+    has_more = len(rows) > limit
+    games = rows[:limit]
     user_ids: set[int] = set()
     for game in games:
         user_ids.update((game.white_id, game.black_id))
-    users = {
-        u.id: u
-        for u in (
-            (await db.scalars(select(User).where(User.id.in_(user_ids)))).all()
-        )
-    }
+    users = (
+        {
+            u.id: u
+            for u in (
+                (await db.scalars(select(User).where(User.id.in_(user_ids)))).all()
+            )
+        }
+        if user_ids
+        else {}
+    )
     items = []
     for game in games:
         if game.white_id == user.id:
@@ -169,10 +188,10 @@ async def user_games(
                 elo_delta=elo_delta,
             )
         )
+    has_next = has_more and bool(items)
     page = GamesHistoryOut(
         items=items,
-        next_before=(
-            items[-1].finished_at.isoformat() if items and len(items) == limit else None
-        ),
+        next_before=items[-1].finished_at.isoformat() if has_next else None,
+        next_before_id=items[-1].id if has_next else None,
     )
     return page.model_dump(mode="json")

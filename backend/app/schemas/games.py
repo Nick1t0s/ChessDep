@@ -188,3 +188,4 @@ class GamesHistoryOut(BaseModel):
 
     items: list[GameHistoryItem]
     next_before: str | None
+    next_before_id: str | None = None

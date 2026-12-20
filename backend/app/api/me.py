@@ -1,11 +1,10 @@
 import uuid
-from datetime import datetime
 from typing import Annotated
 
 import app.core.clock as clock
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import AwareDatetime
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import current_user
@@ -14,13 +13,14 @@ from app.core.ratelimit import hit
 from app.core.security import hash_password_async, verify_password_async
 from app.core.sessions import revoke_all, verify_session_active
 from app.db import get_db
-from app.models import ActivePlayer, Game, Ledger, User
+from app.models import ActivePlayer, Ledger, User
 from app.schemas.auth import LedgerItemOut, MeOut, Page, PasswordIn
-from app.schemas.games import GameHistoryItem, GamesHistoryOut
+from app.schemas.games import GamesHistoryOut
 from app.schemas.items import DailyRewardClaimOut, DailyRewardOut
 from app.services.daily_reward import claim as claim_daily_reward
 from app.services.daily_reward import get_status as get_daily_reward_status
 from app.services.economy import lock_user, lock_user_lifecycle
+from app.services import history
 
 router = APIRouter(prefix="/api/v1", tags=["me"])
 
@@ -90,63 +90,8 @@ async def read_games_history(
     before_id: uuid.UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> GamesHistoryOut:
-    query = select(Game).where(
-        or_(Game.white_id == user.id, Game.black_id == user.id),
-        Game.status.in_(("finished", "aborted")),
-    )
-    if before is not None:
-        if before_id is not None:
-            query = query.where(
-                or_(
-                    Game.finished_at < before,
-                    and_(Game.finished_at == before, Game.id < before_id),
-                )
-            )
-        else:
-            query = query.where(Game.finished_at < before)
-    query = query.order_by(Game.finished_at.desc(), Game.id.desc()).limit(limit + 1)
-    rows = list((await db.scalars(query)).all())
-    has_more = len(rows) > limit
-    games = rows[:limit]
-    user_ids: set[int] = set()
-    for game in games:
-        user_ids.update((game.white_id, game.black_id))
-    users = (
-        {u.id: u for u in (await db.scalars(select(User).where(User.id.in_(user_ids)))).all()}
-        if user_ids
-        else {}
-    )
-    items = []
-    for game in games:
-        if game.white_id == user.id:
-            color, opponent_id = "white", game.black_id
-            elo_delta = (
-                game.white_elo_after - game.white_elo_before
-                if game.white_elo_after is not None
-                else None
-            )
-        else:
-            color, opponent_id = "black", game.white_id
-            elo_delta = (
-                game.black_elo_after - game.black_elo_before
-                if game.black_elo_after is not None
-                else None
-            )
-        items.append(
-            GameHistoryItem(
-                id=str(game.id),
-                opponent_login=users[opponent_id].login,
-                color=color,
-                result=game.result,
-                end_reason=game.end_reason,
-                mode=game.mode,
-                time_control=game.time_control,
-                finished_at=game.finished_at,
-                elo_delta=elo_delta,
-            )
-        )
-    next_before = items[-1].finished_at.isoformat() if has_more and items else None
-    return GamesHistoryOut(items=items, next_before=next_before)
+    data = await history.user_games(db, user, before, limit, before_id=before_id)
+    return GamesHistoryOut.model_validate(data)
 
 
 @router.get("/me/ledger", response_model=Page[LedgerItemOut])
